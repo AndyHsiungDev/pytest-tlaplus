@@ -185,9 +185,10 @@ client. Compare generated behavior against the following release checks.
 | Missing tools | A requested verification fails with repair instructions and ordinary unrelated tests run |
 | Agent maintenance | Both clients preserve the model and detect the seeded regression using the installed wheel |
 
-- [ ] Run the downstream suite in CI against a built wheel. Keep generated
-  reports free of application secrets and use synthetic data in examples.
-- [ ] Publish an existing-project quickstart and link the working example,
+- [x] Run the [downstream suite in CI](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/runs/50752597060/job/156612701648)
+  against a built wheel. Keep generated reports free of application secrets
+  and use synthetic data in examples.
+- [x] Publish the [existing-project quickstart](existing-project.md) and link the working example,
   expected failures, skill installation and [regression workflow](regression.md).
 
 ## Local verification on 2026-12-18
@@ -249,8 +250,14 @@ The 34 adoption tests also passed with Python 3.13.5 and pytest 8.4.2.
 The installed wheel reproduced the original model verdicts, rejected both
 faults at observation 2 and replayed them on the retry writer. The separate
 pay-after-shipping example exposes an unmodeled operation at observation 4.
-The local documentation and workflow changes still require publication and
-a hosted CI run.
+
+## Hosted verification
+
+The [regression workflow](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/.github/workflows/regression.yml)
+builds the wheel and installs it on Ubuntu with Python 3.13 and Java 25.
+It checks the configured Approval model, then runs the Order example in a
+temporary directory. The example uses synthetic SQLite data and keeps its
+reports in that directory.
 
 ### Client comparison
 
