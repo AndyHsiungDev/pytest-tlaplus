@@ -106,14 +106,14 @@ def required(items: Iterable[pytest.Item]) -> list[Case]:
     return result
 
 
-def case_for(item: pytest.Function, marker: pytest.Mark) -> Case | None:
+def case_for(item: pytest.Function, marker: pytest.Mark, contract: Contract) -> Case | None:
     bound = item.stash.get(_case, None)
     if bound is None:
-        if marker.args[0].scenarios:
+        if contract.scenarios:
             pytest.fail("TLA+ scenario was not collected", pytrace=False)
         return None
     if (
-        bound.contract is not marker.args[0]
+        bound.contract is not contract
         or bound.scenario != marker.kwargs.get("scenario")
         or bound.fault != item.funcargs.get("tla_fault")
     ):

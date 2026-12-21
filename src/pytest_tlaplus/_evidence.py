@@ -19,12 +19,21 @@ def _revision(module: Path) -> tuple[str, int, int, int]:
 def model_profile(contract: Contract, root: Path):
     module = contract.module.absolute()
     revision = _revision(module)
-    yield dict(
+    profile = dict(
         model=Path(os.path.relpath(module, root)).as_posix(),
         sha256=revision[0],
         fields=list(contract.fields),
         invariants=list(contract.invariants),
     )
+    if contract.config:
+        config_revision = _revision(contract.config)
+        if contract._settings.digest != config_revision[0]:
+            raise ToolError(f"TLC configuration changed before verification: {contract.config}")
+        profile.update(config=Path(os.path.relpath(contract.config, root)).as_posix(),
+                       config_sha256=config_revision[0])
+    yield profile
+    if contract.config and _revision(contract.config) != config_revision:
+        raise ToolError(f"TLC configuration changed during verification: {contract.config}")
     if _revision(module) != revision:
         raise ToolError(f"TLA+ module changed during verification: {module}")
 
@@ -34,6 +43,9 @@ def rejection(record, profile, *, fault=None) -> str | None:
         return "invalid evidence record"
     for key in ("model", "sha256", "fields", "invariants"):
         if record.get(key) != profile[key]:
+            return f"missing or mismatched {key}"
+    for key in ("config", "config_sha256"):
+        if record.get(key) != profile.get(key):
             return f"missing or mismatched {key}"
     imports = record.get("dependencies")
     if not isinstance(imports, dict):

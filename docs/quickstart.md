@@ -1,5 +1,7 @@
 # Quickstart
 
+For an existing model and configuration, follow [the adoption guide](existing-project.md).
+
 ## Install
 
 pytest-tlaplus needs Python 3.11+, pytest 8+, Java on `PATH` and a local
@@ -22,7 +24,7 @@ source .venv/bin/activate
 python -m pip install .
 ```
 
-Once the alpha is published on PyPI, use
+For a released package use
 `python -m pip install pytest-tlaplus` instead, or `uv add --dev pytest-tlaplus`. Pytest discovers the plugin
 automatically. Unmarked tests need no Java process.
 

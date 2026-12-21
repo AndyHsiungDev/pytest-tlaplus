@@ -1,0 +1,4 @@
+
+[models.order.trace]
+fields = ["status", "paid", "shipped"]
+invariants = ["PaymentBeforeShipping"]

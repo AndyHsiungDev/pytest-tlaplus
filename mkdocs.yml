@@ -6,6 +6,7 @@ edit_uri: edit/main/docs/
 nav:
   - Home: index.md
   - Quickstart: quickstart.md
+  - Adopt an existing model: existing-project.md
   - Trace verification:
       - Runtime and limitations: runtime.md
       - Verification contracts: verification-contracts.md
@@ -15,6 +16,7 @@ nav:
       - Bounded search: bounded-search.md
   - Project:
       - Roadmap: roadmap.md
+      - Existing project adoption plan: adoption-plan.md
       - Implementation plan: implementation-plan.md
 
 exclude_docs: |

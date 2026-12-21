@@ -11,3 +11,7 @@ def django_example():
         "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
     })
     django.setup()
+
+
+# The downstream project runs from an independent copy against the installed wheel.
+collect_ignore = ["order/project"]

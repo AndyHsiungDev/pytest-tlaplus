@@ -1,7 +1,9 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
+from ._config import TraceConfig, read_config
 from ._projection import Projection, Scalar, Trace, validate_identifiers
 from ._tlc import ToolError, first_mismatch
 
@@ -62,8 +64,19 @@ class Contract:
     fields: tuple[str, ...]
     invariants: tuple[str, ...] = ()
     scenarios: tuple[Scenario, ...] = ()
+    config: Path | None = None
+    _settings: TraceConfig = field(init=False, repr=False, default=TraceConfig())
 
     def __post_init__(self):
+        if self.config is not None:
+            settings = read_config(self.config)
+            object.__setattr__(self, "_settings", settings)
+            rules = tuple(dict.fromkeys((*self.invariants, *settings.invariants)))
+            object.__setattr__(self, "invariants", rules)
+        reserved = {"PTindex", "PTsamples", "PTmatches", "PTinit", "PTnext", "PTincomplete"}
+        for name in (*self.fields, *self.invariants, self._settings.init, self._settings.next):
+            if isinstance(name, str) and name in reserved:
+                raise ValueError(f"{name} is reserved by the trace checker")
         if len({scenario.name for scenario in self.scenarios}) != len(self.scenarios):
             raise ValueError("Duplicate scenario name in contract")
 
@@ -126,20 +139,35 @@ class Contract:
 
     def _check_trace(self, observations: Trace) -> tuple[int | None, dict[str, str]]:
         samples = self._projection().samples(observations)
+        self._check_config()
+        result = first_mismatch(self.module, self._wrapper(samples), len(samples), self._settings.constants)
+        self._check_config()
+        return result
+
+    def _check_config(self):
+        if self.config is None:
+            return
+        try:
+            digest = sha256(self.config.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ToolError(f"Cannot read TLC configuration {self.config}: {exc}") from exc
+        if digest != self._settings.digest:
+            raise ToolError(f"TLC configuration changed. Reload the contract for {self.config}")
+
+    def _wrapper(self, samples: list[str]) -> str:
         match = " /\\ ".join(f"{key} = PTsamples[PTindex].{key}" for key in self.fields)
         for invariant in self.invariants:
             match += f" /\\ ({invariant})"
-        wrapper = f"""---------------- MODULE PytestTrace ----------------
+        return f"""---------------- MODULE PytestTrace ----------------
 EXTENDS {self.module.stem}, Integers
 VARIABLE PTindex
 PTsamples == <<{", ".join(samples)}>>
 PTmatches == {match}
-PTinit == Init /\\ PTindex = 1 /\\ PTmatches
+PTinit == {self._settings.init} /\\ PTindex = 1 /\\ PTmatches
 PTnext == /\\ PTindex < {len(samples)}
-          /\\ Next
+          /\\ {self._settings.next}
           /\\ PTindex' = PTindex + 1
           /\\ PTmatches'
 PTincomplete == PTindex < {len(samples)}
 ======================================================
 """
-        return first_mismatch(self.module, wrapper, len(samples))

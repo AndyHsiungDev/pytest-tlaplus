@@ -151,7 +151,7 @@ def explore(contract: Contract, *, steps: int, limit: int = 10000, root: Path | 
         raise ValueError("Expected positive step and path limits")
     projection = contract._projection()
     with model_profile(contract, root or Path.cwd()) as profile:
-        graph = dump_graph(contract.module, contract.invariants)
+        graph = dump_graph(contract.module, contract.invariants, contract._settings)
         profile["dependencies"] = graph.dependencies
     for state in graph.states.values():
         projection.state(state)

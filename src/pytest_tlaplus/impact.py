@@ -82,6 +82,14 @@ def assess(root: Path, base: str, head: str, evidence: dict) -> dict:
         if previous and model in changed:
             gaps.append(f"Review changed model {model}")
         profiles[name] = dict(profile, sha256=digest(model), dependencies={})
+        if "config" in profile:
+            config = profile["config"]
+            if config not in files:
+                gaps.append(f"Missing configuration {config}")
+                continue
+            profiles[name]["config_sha256"] = digest(config)
+            if previous and config in changed:
+                gaps.append(f"Review changed configuration {config}")
         if not impacted:
             continue
         protected = set(profile["protected"])

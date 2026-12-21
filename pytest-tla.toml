@@ -16,3 +16,11 @@ nodes = [
 [contracts.approval.faults]
 "examples/test_decision_audit.py::test_approve[drop_write]" = "drop_write"
 "examples/test_decision_audit.py::test_approve[hide_decision]" = "hide_decision"
+
+[models.approval]
+module = "examples/Approval.tla"
+config = "examples/Approval.cfg"
+
+[models.approval.trace]
+fields = ["status", "decided"]
+invariants = ["DecisionRecorded"]

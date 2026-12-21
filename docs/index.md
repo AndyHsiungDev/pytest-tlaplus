@@ -11,6 +11,8 @@ approval, pytest reports the first observation it cannot explain.
 
 [Run the quickstart](quickstart.md) to check one passing trace and one failing trace.
 
+Already have a model and tests? [Check the model and reuse a fixture](existing-project.md).
+
 ## How it works
 
 ![From a pytest test to a trace verdict. The recorder captures application state. TLC checks whether one model path explains all observations.](images/how-it-works.png)

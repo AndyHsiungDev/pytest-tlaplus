@@ -35,6 +35,12 @@ To install directly from a source checkout, run `python -m pip install .` from t
 
 ## Quickstart
 
+Already have a model? [Check an existing project](https://pytest-tla.readthedocs.io/en/latest/existing-project/) with
+`pytest-tlaplus init --model specs/Order.tla`, `pytest-tlaplus doctor` and
+`pytest --tla-model-check`. The [order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order) and
+[Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus) show how to
+add a trace regression after the standalone check.
+
 Follow the [two-file approval example](https://pytest-tla.readthedocs.io/en/latest/quickstart/) to write a TLA+
 model and check an observed pytest trace. The guide also shows how to apply
 the same model to plain Python, Django, and FastAPI.
