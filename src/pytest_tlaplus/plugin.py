@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from . import _generated, _obligations
+from . import _generated, _models, _obligations
 from ._evidence import model_profile
 from ._recorder import Recorder, Recording
+from ._tlc import PropertyViolation, standalone
 from .contract import Contract, ObligationError, ToolError, TraceMismatch
 from .impact import assess
 
+_models_checked = pytest.StashKey[dict]()
 _evidence = pytest.StashKey[dict]()
 _checked = pytest.StashKey[dict]()
 _recorder = pytest.StashKey["Recorder"]()
@@ -19,6 +21,7 @@ _required = pytest.StashKey[list[_obligations.Case]]()
 
 def pytest_addoption(parser):
     group = parser.getgroup("pytest-tlaplus")
+    group.addoption("--tla-model-check", action="store_true", help="Run only configured standalone TLC profiles")
     group.addoption("--tla-base", help="Compare the committed pytest-tla.toml inventory against this Git revision")
     group.addoption("--tla-report", type=Path, help="Write verified histories and PR evidence as JSON")
 
@@ -27,8 +30,59 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "tla(contract, scenario=None): check runtime observations against TLA+"
     )
+    config.stash[_models_checked] = {}
     config.stash[_evidence] = {}
     config.stash[_required] = []
+
+
+class ModelCheck(pytest.Item):
+    def __init__(self, *, model, **kwargs):
+        super().__init__(**kwargs)
+        self.model = model
+
+    def runtest(self):
+        results = self.config.stash[_models_checked]
+        try:
+            search = standalone(self.model.module, self.model.config)
+        except (PropertyViolation, ToolError) as exc:
+            results[self.name] = dict(status="violation" if isinstance(exc, PropertyViolation) else "unresolved")
+            pytest.fail(f"{self.name} {type(exc).__name__}: {exc}", pytrace=False)
+        results[self.name] = dict(status="passed", generated=search.generated, distinct=search.distinct)
+
+    def reportinfo(self):
+        return self.path, None, f"standalone model {self.name}"
+
+
+class ModelFile(pytest.File):
+    def collect(self):
+        try:
+            models = _models.entries(self.path)
+            if not models:
+                raise ValueError(f"Declare [models.<name>] in {self.path}")
+            for name in models:
+                model = _models.Model.resolve(self.path, name, models)
+                yield ModelCheck.from_parent(self, name=name, model=model)
+        except ValueError as exc:
+            raise self.CollectError(str(exc)) from exc
+
+
+def pytest_collect_file(file_path: Path, parent: pytest.Collector):
+    if file_path.name == _models.FILENAME and parent.config.getoption("tla_model_check"):
+        return ModelFile.from_parent(parent, path=file_path)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection(session: pytest.Session):
+    """Collect only the project file, keeping normal selection and reporting."""
+    if not session.config.getoption("tla_model_check"):
+        return None
+    path = _models.project_file(session.config.invocation_params.dir)
+    if not path.is_file():
+        raise pytest.UsageError(f"Missing {path}. Run pytest-tlaplus init --model PATH")
+    session.perform_collect([str(path)])
+    if not session.items and not session.testsfailed:
+        raise pytest.UsageError("No models selected, no tests ran. Check the pytest filters.")
+    return True
 
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
@@ -83,15 +137,22 @@ def pytest_runtest_call(item: pytest.Item):
     if (
         len(marker.args) != 1
         or marker.kwargs.keys() - {"scenario"}
-        or not isinstance(marker.args[0], Contract)
+        or not isinstance(marker.args[0], (str, Contract))
     ):
         pytest.fail("Expected @pytest.mark.tla(contract)", pytrace=False)
     contract = marker.args[0]
+    if isinstance(contract, str):
+        if marker.kwargs:
+            pytest.fail("Named models do not declare scenarios", pytrace=False)
+        path = _models.project_file(item.config.invocation_params.dir)
+        try:
+            contract = _models.Model.resolve(path, contract, _models.entries(path)).contract()
+        except ValueError as exc:
+            pytest.fail(str(exc), pytrace=False)
     generated = getattr(item.obj, "is_hypothesis_test", False)
     records = []
 
     def check(recording):
-        case = _obligations.case_for(item, marker)
         try:
             record = _check(item, contract, case, recording)
         except (ObligationError, TraceMismatch, ValueError, ToolError) as exc:
@@ -101,7 +162,7 @@ def pytest_runtest_call(item: pytest.Item):
         if record is not None:
             records.append(record)
 
-    case = _obligations.case_for(item, marker)
+    case = _obligations.case_for(item, marker, contract)
     if generated:
         recorder = item.stash.get(_recorder, None)
         pair = case is not None and bool(contract.scenario(case.scenario).faults)
@@ -155,11 +216,22 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         if session.exitstatus == pytest.ExitCode.OK:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
     if destination:
+        if config.getoption("tla_model_check"):
+            result["models"] = config.stash[_models_checked]
+            result["scope"] = "Configured standalone models only. No application behavior was checked."
+        else:
+            result["scope"] = ("Trace checks cover recorded observations only. "
+                               "Untested schedules and unobserved writes remain unknown.")
         result["exitstatus"] = int(session.exitstatus)
         destination.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n")
 
 
 def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    for name, summary in config.stash[_models_checked].items():
+        if summary["status"] == "passed":
+            terminalreporter.write_line(
+                f"Standalone {name}: {summary['generated']} generated, {summary['distinct']} distinct states"
+            )
     required = config.stash[_required]
     if not required:
         return

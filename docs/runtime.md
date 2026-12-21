@@ -44,7 +44,7 @@ timestamp is available to tell us why the intermediate state is missing.
 | `ToolError` | No reliable verdict | Java, jar, model syntax, time limit or TLC output |
 
 A mismatch alone cannot identify a specific violated invariant. Required
-predicates filter possible histories, including hidden choices. To check an
+predicates filter possible histories, including hidden choices. Use `pytest --tla-model-check` for configured standalone profiles. To check an
 invariant on **every reachable state** run TLC separately over the unrestricted
 model. For the included example, from the repository root, run
 
@@ -65,8 +65,10 @@ A timeout or unexpected TLC output raises `ToolError` and leaves the trace unres
 ## Supported input
 
 - Supply a trusted `.tla` file with `Init` and `Next`. Use simple identifiers.
-  Reserve `PytestTrace` and the wrapper's `PT` names. The plugin creates its own
-  config. It does not read your `.cfg` file. Use a small TLA+ wrapper to
+  Reserve `PytestTrace` and the wrapper's `PT` names. A Python `Contract` without
+  `config=` generates its own configuration. [Named models](existing-project.md)
+  and contracts with an explicit configuration carry supported bindings and
+  state predicates into the generated trace check. Use a small TLA+ wrapper to
   instantiate constants, define an alternative initial condition or project
   a record onto named scalar operators.
 - Each sample must supply exactly the declared fields. Use booleans, small

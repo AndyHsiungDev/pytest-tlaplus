@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import timing
+from ._config import TraceConfig
 from ._projection import Scalar
 
 
@@ -28,7 +29,8 @@ class Search:
 
 
 def _read_search(
-    result: subprocess.CompletedProcess, invariant: str | None, dependencies: dict[str, str]
+    result: subprocess.CompletedProcess, invariant: str | None, dependencies: dict[str, str],
+    *, violation: str | None = None,
 ) -> Search:
     output = result.stdout
     lines = output.splitlines()
@@ -71,9 +73,9 @@ def _read_search(
     if result.returncode == 0:
         if completed != 1 or errors or states or queued:
             raise invalid
-    elif result.returncode == 12 and invariant:
+    elif violation or (result.returncode == 12 and invariant):
         expected = [
-            f"Error: Invariant {invariant} is violated.",
+            violation or f"Error: Invariant {invariant} is violated.",
             "Error: The behavior up to this point is:",
         ]
         if completed or errors != expected or not initial or len(states) < 2 or depth != len(states):
@@ -87,15 +89,67 @@ def _read_search(
     return Search(initial, generated_initial, depth, generated, distinct, states, dependencies)
 
 
-def _run(module: Path, work: Path, name: str, invariant: str | None, *options: str) -> Search:
+class PropertyViolation(AssertionError):
+    """A standalone counterexample, independent of application observations."""
+
+
+def _standalone_failure(result: subprocess.CompletedProcess, config: Path):
+    output = result.stdout
+    errors = [line for line in output.splitlines() if line.startswith("Error:")]
+    complete = re.search(r"^Finished in .+ at \([^)]+\)\s*\Z", output, re.M)
+    if complete and errors and "Model checking completed." not in output:
+        first = errors[0]
+        heading = first.removeprefix("Error: ")
+        if result.returncode == 12 and re.fullmatch(
+            r"Invariant \w+ is violated by the initial state:", heading
+        ) and len(errors) == 1:
+            state = output.split(first, 1)[1].split("Finished in ")[0].strip()
+            if re.search(r"^(?:/\\ )?\w+ = .+", state, re.M):
+                raise PropertyViolation(f"{heading}\nState 1: <Initial predicate>\n{state}")
+        if result.returncode == 13 and errors == [
+            "Error: Temporal properties were violated.",
+            "Error: The following behavior constitutes a counter-example:",
+        ] and "State 1: <" in output:
+            names = re.findall(r"^ *PROPERT(?:Y|IES)\s+(\w+)", config.read_text(), re.M)
+            if len(names) == 1:
+                heading += f" ({names[0]})"
+            raise PropertyViolation(heading + "\nState 1: <" + output.split("State 1: <", 1)[1])
+        if (result.returncode == 11 and heading == "Deadlock reached.") or (
+            result.returncode == 12 and re.fullmatch(r"Invariant \w+ is violated\.", heading)
+        ):
+            search = _read_search(result, None, {}, violation=first)
+            states = "".join(f"State {state}" for state in search.counterexample)
+            raise PropertyViolation(f"{heading}\n{states.rstrip()}")
+    raise ToolError(f"Unresolved standalone check (exit {result.returncode}). "
+                    f"Check the model and configuration with TLC.\n{output}")
+
+
+def standalone(module: Path, config: Path) -> Search:
+    with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
+        work = Path(directory)
+        try:
+            (work / module.name).write_bytes(module.read_bytes())
+            (work / f"{module.stem}.cfg").write_bytes(config.read_bytes())
+        except OSError as exc:
+            raise ToolError(f"Cannot stage model and configuration: {exc}") from exc
+        search = _run(module, work, module.stem, None, standalone=True)
+        if not search.initial:
+            raise ToolError("Model has no initial states")
+        return search
+
+
+def _run(
+    module: Path, work: Path, name: str, invariant: str | None, *options: str,
+    standalone: bool = False,
+) -> Search:
     jar = os.environ.get("TLA2TOOLS_JAR")
-    if not jar:
-        raise ToolError("Set TLA2TOOLS_JAR to the path of tla2tools.jar")
+    if not jar or not Path(jar).is_file():
+        raise ToolError("Set TLA2TOOLS_JAR to the path of tla2tools.jar from TLA+ tools 1.7.4")
     command = [
         "java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}",
         f"-DTLA-Library={module.absolute().parent}",
         "-cp", str(Path(jar).resolve()), "tlc2.TLC",
-        "-workers", "1", "-deadlock", *options, name,
+        "-workers", "1", *([] if standalone else ["-deadlock"]), *options, name,
     ]
     try:
         library = module.parent.resolve()
@@ -112,9 +166,15 @@ def _run(module: Path, work: Path, name: str, invariant: str | None, *options: s
             )
         else:
             result, measurement = timing._timed_run(command, cwd=work, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except FileNotFoundError as exc:
+        raise ToolError("Install Java and put java on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ToolError("TLC timed out after 30 seconds. Check the model bounds and search size.") from exc
+    except (OSError, UnicodeError) as exc:
         raise ToolError(f"Could not run TLC: {exc}") from exc
     dependencies = _dependencies(result.stdout, module, work, name, siblings)
+    if standalone and result.returncode:
+        _standalone_failure(result, work / f"{name}.cfg")
     search = _read_search(result, invariant, dependencies)
     if runs is not None:
         if measurement is None:
@@ -151,13 +211,13 @@ def _dependencies(output, module, work, name, siblings):
 
 
 def first_mismatch(
-    module: Path, wrapper: str, sample_count: int
+    module: Path, wrapper: str, sample_count: int, constants: str
 ) -> tuple[int | None, dict[str, str]]:
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         work = Path(directory)
         (work / "PytestTrace.tla").write_text(wrapper)
         (work / "PytestTrace.cfg").write_text(
-            "INIT PTinit\nNEXT PTnext\nINVARIANT PTincomplete\n"
+            "INIT PTinit\nNEXT PTnext\nINVARIANT PTincomplete\n" + constants
         )
         search = _run(module, work, "PytestTrace", "PTincomplete")
     # Reaching the last sample falsifies PTincomplete and witnesses a full path.
@@ -176,19 +236,23 @@ def first_mismatch(
 
 
 @contextmanager
-def _model_workspace(module: Path, invariants: tuple[str, ...]) -> Iterator[Path]:
+def _model_workspace(
+    module: Path, invariants: tuple[str, ...], settings: TraceConfig
+) -> Iterator[Path]:
     if module.suffix != ".tla" or not module.is_file():
         raise ToolError(f"Cannot find TLA+ module {module}")
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         work = Path(directory)
         (work / module.name).write_bytes(module.read_bytes())
         rules = "".join(f"INVARIANT {name}\n" for name in invariants)
-        (work / f"{module.stem}.cfg").write_text(f"INIT Init\nNEXT Next\n{rules}")
+        (work / f"{module.stem}.cfg").write_text(
+            f"INIT {settings.init}\nNEXT {settings.next}\n{rules}{settings.constants}"
+        )
         yield work
 
 
-def violates(module: Path, invariant: str) -> bool:
-    with _model_workspace(module, (invariant,)) as work:
+def violates(module: Path, invariant: str, settings: TraceConfig) -> bool:
+    with _model_workspace(module, (invariant,), settings) as work:
         search = _run(module, work, module.stem, invariant)
     if not search.initial:
         raise ToolError("Model has no initial states")
@@ -257,8 +321,8 @@ def _decode_graph(search: Search, lines: list[str]) -> Graph:
     return Graph(states, edges, initial, search.dependencies)
 
 
-def dump_graph(module: Path, invariants: tuple[str, ...]) -> Graph:
-    with _model_workspace(module, invariants) as work:
+def dump_graph(module: Path, invariants: tuple[str, ...], settings: TraceConfig) -> Graph:
+    with _model_workspace(module, invariants, settings) as work:
         search = _run(module, work, module.stem, None, "-dump", "dot,actionlabels", "graph.dot")
         try:
             graph = (work / "graph.dot").read_text().splitlines()

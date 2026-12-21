@@ -15,12 +15,12 @@ def audit_mutations(
     if mutant.name != contract.module.name:
         raise ValueError("Mutate a copy of the same module")
     contract.check(run(None), scenario=scenario)
-    if violates(contract.module, invariant):
+    if violates(contract.module, invariant, contract._settings):
         raise ObligationError(f"Healthy model violates {invariant}")
     common = dict(scenario=scenario, invariant=invariant, model=contract.module.stem)
     records = [
         dict(common, layer="control", status="passed"),
-        dict(common, layer="model", status="killed" if violates(mutant, invariant) else "survived"),
+        dict(common, layer="model", status="killed" if violates(mutant, invariant, contract._settings) else "survived"),
     ]
     for fault in required.faults:
         rows = run(fault.name)
