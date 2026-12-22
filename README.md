@@ -1,5 +1,6 @@
 # pytest-tlaplus
 
+[![Tests](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml/badge.svg)](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![Python](https://img.shields.io/pypi/pyversions/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![Docs](https://readthedocs.org/projects/pytest-tlaplus/badge/?version=latest)](https://pytest-tlaplus.readthedocs.io/en/latest/)
