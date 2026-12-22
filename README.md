@@ -1,59 +1,154 @@
 # pytest-tlaplus
 
+[![Tests](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml/badge.svg)](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![Python](https://img.shields.io/pypi/pyversions/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
-[![Docs](https://readthedocs.org/projects/pytest-tlaplus/badge/?version=latest)](https://pytest-tlaplus.readthedocs.io/en/latest/)
+[![codecov](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus/branch/main/graph/badge.svg)](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
-A newly introduced API endpoint returns success even though it updates the
-database record incorrectly. A test case that asserts on the response alone
-would still pass. Business logic layers are altered at a faster pace than
-business logic merges can happen via technical refactors. Agents work around
-the application layer and tests to accommodate business logic changes, and you
-need to maintain the intended state machine and business logic models to stay sane.
+## Why does this project need to exist?
 
-For an approval endpoint, a pytest-tlaplus fixture can also observe the stored
-decision. If the model requires a decision for every approval, pytest reports
-the first observation it cannot explain.
+A test asserts on the states it is scoped to check, while correctness is a
+property of every state and transition. A TLA+ model can define those rules,
+but it does not run against Python code. The model can be correct and the
+tests can pass while the application still breaks a rule.
+
+This project closes that gap by making the rules executable as a model, then
+judging the trace that real code produced. Model checking proves properties of
+a model within its configured bounds, and testing samples points in a program.
+Trace checking connects the two by asking whether the model allows what the
+program did in a given test.
+
+![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](docs/assets/demo.svg)
+
+## What failures look like
+
+### A missing write
+
+The handler reports an approval but doesn't store who approved it.
+
+```python
+@app.post("/approve")
+async def approve(actor: str):
+    state.update(status="approved")  # Bug: actor is not saved.
+    return {"status": state["status"]}
 
 
-![Terminal demo: ordinary tests pass, then pytest-tlaplus rejects a trace the TLA+ model cannot explain](docs/assets/demo.svg)
+async def test_approve(client):
+    response = await client.post("/approve", params={"actor": "alice"})
+    assert response.json() == {"status": "approved"}  # Passes.
+```
+
+The model requires the status and the decision to change in the same step.
+When the fixture also observes the stored decision, the test fails:
+
+```text
+TraceMismatch: Approval: no matching TLA+ path at observation 2
+```
+
+Observation 1 is the state before the request, and observation 2 is the state after it.
+
+### A stale read
+
+Two clients each withdraw 7 from a balance of 10. Both read the balance before
+either withdrawal settles.
+
+```python
+def settle(self, client):
+    if self.quotes[client] >= 7:  # Bug: uses the balance read earlier.
+        self.balance -= 7
+        self.requests[client] = "paid"
+    else:
+        self.requests[client] = "refused"
+    return self.requests[client]
+
+
+def test_overlapping_withdrawals(account):
+    account.read("a")
+    account.read("b")
+    assert account.settle("a") == "paid"                # Passes.
+    assert account.settle("b") in {"paid", "refused"}   # Passes.
+```
+
+Both withdrawals are paid and the balance ends at -4. The model allows the
+second withdrawal only if the current balance covers it, so the test fails at
+the second `settle`:
+
+```text
+TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
+```
+
+An assertion on the balance would also catch this bug, but someone has to
+remember to write it in each test. The model applies the same rule to every
+test that uses it.
+
+## Approach
+
+1. Write the allowed states and transitions as a TLA+ model, and use a pytest fixture to record the application's state after each step.
+2. After the test body passes, TLC checks whether one path through the model explains every recorded state, and the test fails at the first one it cannot explain.
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
-## Install
-
-You need Python 3.11+, pytest 8+, Java on `PATH` and a local
-[`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) from TLA+ tools 1.7.4.
-Set the path to the TLC jar, then install the plugin in an activated virtual environment:
-
-```sh
-export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-python -m pip install pytest-tlaplus
-```
-
-For a uv-managed project, use `uv add --dev pytest-tlaplus` instead.
-To install directly from a source checkout, run `python -m pip install .` from the repository root.
-
-**Migration from 0.1.1:** Starting with 0.1.2, import from `pytest_tlaplus` instead of `pytest_tla`. The old import namespace is not retained. Starting with 0.2.1, the inventory file is `pytest-tlaplus.toml` (renamed from `pytest-tla.toml`); rename existing files accordingly.
-
 ## Quickstart
 
-Already have a model? [Check an existing project](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/) with
-`pytest-tlaplus init --model specs/Order.tla`, `pytest-tlaplus doctor` and
-`pytest --tla-model-check`. The [order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order) and
-[Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus) show how to
-add a trace regression after the standalone check.
+1. Install the plugin. You need Python 3.11+, pytest 8+, Java on `PATH`, and
+   a local
+   [`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
+   from TLA+ tools 1.7.4. Point the plugin at the jar, then install it in an
+   activated virtual environment.
 
-Follow the [two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/) to write a TLA+
-model and check an observed pytest trace. The guide also shows how to apply
-the same model to plain Python, Django, and FastAPI.
+   ```sh
+   export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
+   python -m pip install pytest-tlaplus
+   ```
 
-See the [regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) for coverage, replay, and PR checks.
+   For a uv-managed project, use `uv add --dev pytest-tlaplus` instead. To
+   install directly from a source checkout, run `python -m pip install .`
+   from the repository root.
+
+2. Initialize the inventory file from your model. This creates
+   `pytest-tlaplus.toml` in the repository root.
+
+   ```sh
+   pytest-tlaplus init --model specs/Order.tla
+   ```
+
+3. Verify the setup. The doctor command checks the jar, the model, and the
+   inventory file.
+
+   ```sh
+   pytest-tlaplus doctor
+   ```
+
+4. Check the model on its own. This runs TLC against the model without
+   running your tests.
+
+   ```sh
+   python -m pytest --tla-model-check
+   ```
+
+5. Add a trace regression to your test suite. The
+   [order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order)
+   and the
+   [Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus)
+   show how to record observations from a fixture and check them against the
+   model.
+
+   ```sh
+   python -m pytest -q --tla-report=report.json
+   ```
+
+The [existing project guide](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/)
+covers adoption step by step. The
+[two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/)
+shows how to write a model from scratch and apply it to plain Python, Django,
+and FastAPI. The
+[regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/)
+covers coverage, replay, and PR checks.
 
 ## Limitations
 
