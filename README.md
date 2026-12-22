@@ -104,6 +104,21 @@ test that uses it.
 
 ## Quickstart
 
+No TLA+ model yet? Let a coding agent start one. The
+[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
+for Claude Code and Codex picks a workflow with you, writes a small model and
+builds a first suite of regression tests. Copy it from a checkout of this
+repository into your project, then start a new session.
+
+```sh
+mkdir -p .claude/skills    # Codex reads .agents/skills
+cp -R /path/to/pytest-tlaplus/skills/onboard-pytest-tlaplus .claude/skills/
+```
+
+Ask `/onboard-pytest-tlaplus find the workflow with the most retry bugs and build a suite for it`.
+
+To set it up yourself, start from a model.
+
 1. Install the plugin. You need Python 3.11+, pytest 8+, Java on `PATH`, and
    a local
    [`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
