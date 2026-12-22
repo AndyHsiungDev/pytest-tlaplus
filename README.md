@@ -23,7 +23,7 @@ a model within its configured bounds, and testing samples points in a program.
 Trace checking connects the two by asking whether the model allows what the
 program did in a given test.
 
-![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](docs/assets/demo.svg)
+![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
 ## What failures look like
 
