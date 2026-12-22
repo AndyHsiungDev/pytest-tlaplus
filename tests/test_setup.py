@@ -9,7 +9,7 @@ def cli(root, *args, **kw):
 
 
 def test_init_appends_once_without_touching_project(project):
-    inventory = project / "pytest-tla.toml"
+    inventory = project / "pytest-tlaplus.toml"
     original = '# keep this\n[contracts.other]\nsteps = 2\n'
     inventory.write_text(original)
     sources = {f: f.read_bytes() for f in project.rglob("*") if f.suffix in {".py", ".tla", ".cfg"}}
@@ -33,7 +33,7 @@ def test_explicit_choice_required_and_conflicts_preserved(project):
     cfg = project / "specs/Order.cfg"
     cfg.rename(project / "specs/small.cfg")
     cfg.with_name("large.cfg").write_text("INIT Init\nNEXT Next\n")
-    inventory = project / "pytest-tla.toml"
+    inventory = project / "pytest-tlaplus.toml"
     inventory.unlink()
     args = ["init", "--model", "specs/Order.tla"]
     assert "--config" in cli(project, *args, ok=False)

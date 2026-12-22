@@ -15,7 +15,7 @@ For an approval endpoint, a pytest-tlaplus fixture can also observe the stored
 decision. If the model requires a decision for every approval, pytest reports
 the first observation it cannot explain.
 
-[Documentation](https://pytest-tla.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
+[Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
 ## Install
 
@@ -31,27 +31,27 @@ python -m pip install pytest-tlaplus
 For a uv-managed project, use `uv add --dev pytest-tlaplus` instead.
 To install directly from a source checkout, run `python -m pip install .` from the repository root.
 
-**Migration from 0.1.1:** Starting with 0.1.2, import from `pytest_tlaplus` instead of `pytest_tla`. The old import namespace is not retained. The distribution name and `pytest-tla.toml` inventory filename are unchanged.
+**Migration from 0.1.1:** Starting with 0.1.2, import from `pytest_tlaplus` instead of `pytest_tla`. The old import namespace is not retained. Starting with 0.2.1, the inventory file is `pytest-tlaplus.toml` (renamed from `pytest-tla.toml`); rename existing files accordingly.
 
 ## Quickstart
 
-Already have a model? [Check an existing project](https://pytest-tla.readthedocs.io/en/latest/existing-project/) with
+Already have a model? [Check an existing project](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/) with
 `pytest-tlaplus init --model specs/Order.tla`, `pytest-tlaplus doctor` and
 `pytest --tla-model-check`. The [order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order) and
 [Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus) show how to
 add a trace regression after the standalone check.
 
-Follow the [two-file approval example](https://pytest-tla.readthedocs.io/en/latest/quickstart/) to write a TLA+
+Follow the [two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/) to write a TLA+
 model and check an observed pytest trace. The guide also shows how to apply
 the same model to plain Python, Django, and FastAPI.
 
-See the [regression workflow](https://pytest-tla.readthedocs.io/en/latest/regression/) for coverage, replay, and PR checks.
+See the [regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) for coverage, replay, and PR checks.
 
 ## Limitations
 
 A passing trace means one model path explains the recorded observations.
 Untested inputs, other schedules, and unobserved effects are outside that result.
-See [runtime semantics and limitations](https://pytest-tla.readthedocs.io/en/latest/runtime/) for details.
+See [runtime semantics and limitations](https://pytest-tlaplus.readthedocs.io/en/latest/runtime/) for details.
 
 ## Contributions
 

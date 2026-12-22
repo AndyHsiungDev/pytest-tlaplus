@@ -23,7 +23,7 @@ invariants = ["PaymentBeforeShipping"]
 @pytest.fixture
 def project(tmp_path):
     shutil.copytree(EXAMPLE / "project", tmp_path, dirs_exist_ok=True)
-    (tmp_path / "pytest-tla.toml").write_text(ENTRY + TRACE)
+    (tmp_path / "pytest-tlaplus.toml").write_text(ENTRY + TRACE)
     (tmp_path / "tests/test_trace.py").write_text("""
 import pytest
 
@@ -51,7 +51,7 @@ def test_named_marker_from_root_and_nested_directory(project):
     shutil.copy(EXAMPLE / "integration/BoundOrder.tla", project / "specs")
     cfg = project / "specs/BoundOrder.cfg"
     cfg.write_text("INIT Init\nNEXT Next\nCHECK_DEADLOCK FALSE\n")
-    (project / "pytest-tla.toml").write_text(ENTRY.replace("Order.", "BoundOrder.") + TRACE)
+    (project / "pytest-tlaplus.toml").write_text(ENTRY.replace("Order.", "BoundOrder.") + TRACE)
     for cwd in [project, project / "tests"]:
         assert "1 passed" in run(cwd, "-m", "tla", "--tla-report=result.json")
         record, = json.loads((cwd / "result.json").read_text())["evidence"].values()
@@ -69,7 +69,7 @@ def test_named_marker_from_root_and_nested_directory(project):
     (ENTRY + TRACE.replace('["PaymentBeforeShipping"]', '"Bad"'), "invariants"),
 ])
 def test_bad_entry_only_blocks_requested_checks(project, entry, issue):
-    (project / "pytest-tla.toml").write_text(entry)
+    (project / "pytest-tlaplus.toml").write_text(entry)
     assert "1 passed" in run(project, "-m", "not tla", env=dict(os.environ, PATH=""))
     failure = run(project, "-m", "tla", ok=False)
     assert "models.order" in failure and issue in failure
@@ -92,7 +92,7 @@ fields = ["status", "decided"]
 invariants = ["DecisionRecorded"]
 """
     base = commit(tmp_path, {
-        "pytest-tla.toml": inventory, "Approval.tla": MODEL.read_text(),
+        "pytest-tlaplus.toml": inventory, "Approval.tla": MODEL.read_text(),
         "Approval.cfg": config, "service.py": "",
         "test_flow.py": SOURCE.replace('tla(Contract(Path("Approval.tla"), ("status", "decided"), ("DecisionRecorded",)))', 'tla("approval")'),
     })
@@ -119,7 +119,7 @@ def test_profile_controls_initial_state_and_operator_names(project):
 
 
 def test_model_only_checks_do_not_import_application_tests(project):
-    (project / "pytest-tla.toml").write_text(ENTRY + """
+    (project / "pytest-tlaplus.toml").write_text(ENTRY + """
 [models.broken]
 module = "specs/Order.tla"
 config = "fail.cfg"
@@ -135,7 +135,7 @@ config = "fail.cfg"
     assert "State 3" in output and "Ship" in output and "3 distinct" in output
     assert "1 passed" in run(project, *args, "-k", "order")
     assert "no tests ran" in run(project, *args, "-k", "absent", ok=False)
-    (project / "pytest-tla.toml").write_text("[contracts.existing]\n")
+    (project / "pytest-tlaplus.toml").write_text("[contracts.existing]\n")
     assert "models" in run(project, *args, ok=False)
 
 
@@ -209,7 +209,7 @@ subprocess.run = damaged
 
 def test_model_collection_counts_profiles_without_java(project):
     output = run(project, "--tla-model-check", "--collect-only", "-q", env=dict(os.environ, PATH=""))
-    assert "pytest-tla.toml::order" in output and "1 test collected" in output
+    assert "pytest-tlaplus.toml::order" in output and "1 test collected" in output
 
 
 def test_model_summary_separates_profiles_from_traces(project):
@@ -262,7 +262,7 @@ def test_configured_contract_does_not_reuse_a_changed_binding(project):
 
 
 def test_trace_cannot_project_the_generated_sample_index(project):
-    (project / "pytest-tla.toml").write_text(ENTRY + '[models.order.trace]\nfields = ["PTindex"]\n')
+    (project / "pytest-tlaplus.toml").write_text(ENTRY + '[models.order.trace]\nfields = ["PTindex"]\n')
     (project / "tests/test_trace.py").write_text("""
 import pytest
 

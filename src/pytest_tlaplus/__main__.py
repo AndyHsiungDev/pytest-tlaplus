@@ -143,7 +143,7 @@ def _doctor(path):
 def main():
     parser = argparse.ArgumentParser(prog="pytest-tlaplus")
     commands = parser.add_subparsers(dest="command", required=True)
-    init = commands.add_parser("init", help="Add one standalone profile to pytest-tla.toml")
+    init = commands.add_parser("init", help="Add one standalone profile to pytest-tlaplus.toml")
     init.add_argument("--model", required=True, type=Path)
     init.add_argument("--config", type=Path)
     init.add_argument("--name")

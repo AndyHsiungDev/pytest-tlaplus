@@ -1,5 +1,5 @@
 graft examples
-include pytest-tla.toml
+include pytest-tlaplus.toml
 prune examples/states
 prune examples/.hypothesis
 global-exclude *_TTrace_* *.py[cod]

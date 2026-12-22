@@ -36,7 +36,7 @@ module = "specs/Order.tla"
 config = "specs/Order.cfg"
 ```
 
-Commands look for the nearest `pytest-tla.toml` starting in the working
+Commands look for the nearest `pytest-tlaplus.toml` starting in the working
 directory. Paths in that file are relative to it. An explicit configuration
 takes priority. With no config entry the module must have a matching sibling
 `.cfg`. To add another profile use
@@ -57,7 +57,7 @@ downloads nothing and starts no JVM.
 ## Observe the existing order fixture
 
 Map `Pay` to `order.pay()` and `Ship` to `order.ship()`. Each method commits
-before returning. Append this table to `pytest-tla.toml`.
+before returning. Append this table to `pytest-tlaplus.toml`.
 
 ```toml
 [models.order.trace]

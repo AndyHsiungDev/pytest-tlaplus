@@ -7,7 +7,7 @@ from pathlib import Path
 from ._projection import Projection, validate_identifiers
 from .contract import Contract
 
-FILENAME = "pytest-tla.toml"
+FILENAME = "pytest-tlaplus.toml"
 
 
 def project_file(directory: Path) -> Path:

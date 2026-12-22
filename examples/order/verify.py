@@ -39,7 +39,7 @@ def verify(root):
     cfg.write_bytes(original[cfg])
     print("Original test passed. TLC and pytest agreed on three states and NeverShip at state 3.")
 
-    with (root / "pytest-tla.toml").open("a") as file:
+    with (root / "pytest-tlaplus.toml").open("a") as file:
         file.write((HERE / "integration/trace.toml").read_text())
     shutil.copy(HERE / "integration/trace.py", root / "tests/test_trace.py")
     run("pytest-tlaplus", "doctor")

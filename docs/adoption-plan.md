@@ -47,7 +47,7 @@ The first pytest command runs only configured model checks. The second runs
 marked implementation tests after the engineer or agent adds the observer.
 An ordinary pytest invocation keeps its current behavior.
 
-### pytest-tla.toml
+### pytest-tlaplus.toml
 
 ```toml
 [models.order]
@@ -98,7 +98,7 @@ conftest files or an editable installation. Capture versions and commands.
 
 ### 2. Resolve named models
 
-- [x] Extend `pytest-tla.toml` with `[models.<name>]`. Preserve the existing
+- [x] Extend `pytest-tlaplus.toml` with `[models.<name>]`. Preserve the existing
   `[contracts.*]` change-impact inventory and Python `Contract` markers.
 - [x] Resolve paths relative to the configuration file. Prefer an explicit
   config path, then a matching sibling `.cfg`. Require a choice for ambiguous
