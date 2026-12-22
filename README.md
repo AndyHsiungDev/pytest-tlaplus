@@ -95,84 +95,38 @@ An assertion on the balance would also catch this bug, but someone has to
 remember to write it in each test. The model applies the same rule to every
 test that uses it.
 
-## Approach
-
-1. Write the allowed states and transitions as a TLA+ model, and use a pytest fixture to record the application's state after each step.
-2. After the test body passes, TLC checks whether one path through the model explains every recorded state, and the test fails at the first one it cannot explain.
-
-[Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
-
 ## Quickstart
 
-No TLA+ model yet? Let a coding agent start one. The
-[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
-for Claude Code and Codex picks a workflow with you, writes a small model and
-builds a first suite of regression tests. Copy it from a checkout of this
-repository into your project, then start a new session.
+You need Python 3.11+, pytest 8+, Java on `PATH`, and
+[`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) from
+TLA+ tools 1.7.4. Install the plugin, register your model, check the setup, then
+check the model on its own:
 
 ```sh
-mkdir -p .claude/skills    # Codex reads .agents/skills
-cp -R /path/to/pytest-tlaplus/skills/onboard-pytest-tlaplus .claude/skills/
+export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
+python -m pip install pytest-tlaplus
+pytest-tlaplus init --model specs/Order.tla
+pytest-tlaplus doctor
+python -m pytest --tla-model-check
 ```
 
-Ask `/onboard-pytest-tlaplus find the workflow with the most retry bugs and build a suite for it`.
+Next, record observations from a fixture and check them against the model. The
+[order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order)
+and the
+[Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus)
+show how.
 
-To set it up yourself, start from a model.
+**No TLA+ model yet?** Copy the
+[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
+into `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex) in your
+project. In a new session, ask it to find a workflow, write a small model and
+build a first suite of regression tests. To write the model yourself, follow the
+[two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/).
 
-1. Install the plugin. You need Python 3.11+, pytest 8+, Java on `PATH`, and
-   a local
-   [`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
-   from TLA+ tools 1.7.4. Point the plugin at the jar, then install it in an
-   activated virtual environment.
-
-   ```sh
-   export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-   python -m pip install pytest-tlaplus
-   ```
-
-   For a uv-managed project, use `uv add --dev pytest-tlaplus` instead. To
-   install directly from a source checkout, run `python -m pip install .`
-   from the repository root.
-
-2. Initialize the inventory file from your model. This creates
-   `pytest-tlaplus.toml` in the repository root.
-
-   ```sh
-   pytest-tlaplus init --model specs/Order.tla
-   ```
-
-3. Verify the setup. The doctor command checks the jar, the model, and the
-   inventory file.
-
-   ```sh
-   pytest-tlaplus doctor
-   ```
-
-4. Check the model on its own. This runs TLC against the model without
-   running your tests.
-
-   ```sh
-   python -m pytest --tla-model-check
-   ```
-
-5. Add a trace regression to your test suite. The
-   [order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order)
-   and the
-   [Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus)
-   show how to record observations from a fixture and check them against the
-   model.
-
-   ```sh
-   python -m pytest -q --tla-report=report.json
-   ```
-
-The [existing project guide](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/)
-covers adoption step by step. The
-[two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/)
-shows how to write a model from scratch and apply it to plain Python, Django,
-and FastAPI. The
-[regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/)
-covers coverage, replay, and PR checks.
+[Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) ·
+[Existing project guide](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/) ·
+[Regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) ·
+[Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
 ## Limitations
 
