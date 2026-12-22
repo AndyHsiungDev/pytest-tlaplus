@@ -3,7 +3,7 @@
 [![Tests](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml/badge.svg)](https://github.com/AndyHsiungDev/pytest-tlaplus/actions/workflows/tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![Python](https://img.shields.io/pypi/pyversions/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
-[![Docs](https://readthedocs.org/projects/pytest-tlaplus/badge/?version=latest)](https://pytest-tlaplus.readthedocs.io/en/latest/)
+[![codecov](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus/branch/main/graph/badge.svg)](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 Lightweight formal verification for pytest. Check whether a test's **observed
