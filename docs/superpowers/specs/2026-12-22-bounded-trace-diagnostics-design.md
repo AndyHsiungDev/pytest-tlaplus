@@ -3,8 +3,10 @@
 This design covers [#4](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/4),
 [#5](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/5),
 [#6](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/6),
-[#9](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/9) and
-[#10](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/10).
+[#9](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/9),
+[#10](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/10),
+[#20](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/20) and
+[#21](https://github.com/AndyHsiungDev/pytest-tlaplus/issues/21).
 People and coding agents need to see what a passing trace assumes, why a
 rejected row failed and which observations would distinguish alternatives.
 An explanation must distinguish what the application observed from what
@@ -165,8 +167,15 @@ different rules, distinguish joint exclusion from a universally false rule.
 Show at most five distinct alternatives in the terminal with the omitted count.
 
 `--tla-explain` adds accepted witnesses and hidden-state details. With
-`--tla-report` write machine-readable results under `diagnostics`, separate
-from verified `evidence`, keyed by node ID and ordered per generated example.
+`--tla-report` write successful explanations under `diagnostics` and failed
+checks under `failures`, separate from verified `evidence`. Key both by
+node ID and preserve generated example order. Include scenario and fault,
+plus the error kind (`TraceMismatch`, `ObligationError`, `ToolError` or
+`ValueError`) and message for failures. Use null for unknown rejection
+positions and replace unserializable field values with a type marker.
+An expected rejection in a passing fault challenge remains a successful
+challenge. Even if one example passes, a failing node earns no evidence.
+Warn users that reports can contain application data, including on failure.
 Include verdict, first rejection, reason, rows, changed fields, labels,
 candidate counts, rule failures and all distinct next alternatives on failure.
 On acceptance include path count, possible and necessary actions per step and
@@ -178,6 +187,30 @@ application state from a model assignment.
 For Gate, visits 0, 1, 0 force `banned = TRUE` at observation 2 because
 Reset requires it. There is one complete path in the issue's model. The
 shorter prefix 0, 1 permits both values. Include both as acceptance tests.
+
+## Action coverage in pytest
+
+Use the complete graph already obtained for each selected contract. Show
+one concise line per profile with `--tla-explain` and include structured
+`action_coverage` in `--tla-report` even when unrelated tests fail.
+Group by model and dependency revisions, configuration, field order, rules
+and action declarations. Only passing healthy controls supply observations.
+Report an incomplete session as partial and never relax the successful-run
+requirement for importing evidence through `report_evidence`.
+
+For each reachable action, a test earns credit if every compatible path
+contains that action somewhere. Test this by checking for a complete path
+that avoids the action, including when it could occur at different positions.
+Aggregate by strongest result across controls. Distinguish observed, possible
+only and missing. Include the names of unobserved variables. If the graph
+is unavailable or unsupported, explain why coverage is unresolved and omit
+counts. Do not infer missing actions from an incomplete graph.
+
+An Open-only control against the cyclic Door model in #20 should produce
+`Door  1 of 3 actions exercised. Never: Close, Lock`. A failing second test
+must leave that diagnostic available without adding credit. Include a test
+where multiple actions lead to the same projected result and neither earns
+credit, and a case with an opaque hidden record.
 
 ## Faults and known violations
 
@@ -227,4 +260,5 @@ The builder chooses internal data structures, TLC annotation transport and
 module boundaries. Verify action names and parallel edges against real TLC
 before depending on a dump format. No new solver, automatic model rewriting,
 implicit stuttering or persistent graph cache. Other projects cover pytest
-execution (#7, #8, #12) and tool configuration and typing (#11, #13).
+execution (#7, #8, #12, #22 failed test bodies, #23 obligation statuses)
+and tooling (#11, #13, #24 parser locations in doctor).
