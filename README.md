@@ -10,64 +10,86 @@ Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
-## Why this exists
+## Why does this project need to exist?
 
-A test asserts on the states it happens to check. Correctness is a property
-of every state the system passes through, including the ones nobody asserted
-on. The rules that define those states usually live nowhere executable. They
-are scattered across code reviews, tickets, and the heads of the people who
-wrote the state machine. An assertion can only encode an example of a rule.
-It cannot encode the rule itself. This project makes the rule executable. A
-small TLA+ model states which states and transitions are allowed. Your real
-test then runs against real code, and the model judges the trace it actually
-produced. Model checking alone proves things about a model. Testing alone
-samples points in a program. Checking an observed trace against the model
-connects the two.
+A test asserts on the states it is scoped to check, while correctness is a
+property of every state and transition. A TLA+ model can define those rules,
+but it does not run against Python code. The model can be correct and the
+tests can pass while the application still breaks a rule.
 
-## What a failure looks like
+This project closes that gap by making the rules executable as a model, then
+judging the trace that real code produced. Model checking proves properties of
+a model within its configured bounds, and testing samples points in a program.
+Trace checking connects the two by asking whether the model allows what the
+program did in a given test.
 
-The assertion passes. The order shipped. The payment was never recorded, and
-no assertion noticed.
+![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](docs/assets/demo.svg)
 
-```python
-@pytest.mark.tla("order")
-def test_shipping(tla, order):
-    tla.watch(order, "pay", lambda: {"status": order.status, "paid": order.paid})
-    tla.watch(order, "ship", lambda: {"status": order.status, "paid": order.paid})
+## What failures look like
 
-    order.pay()   # a refactor broke the payment write
-    order.ship()
+### A missing write
 
-    assert order.status == "shipped"   # passes
-    # TraceMismatch: No bounded path at observation 2
-    # status="shipped" with paid=False is not a state the model allows.
-```
-
-The endpoint returns success. The approval is stored. The decision record the
-model requires for every approval is missing.
+The handler reports an approval but doesn't store who approved it.
 
 ```python
-@pytest.mark.tla(approval)
-def test_approve(tla, request):
-    tla.watch(request, "approve", lambda: {
-        "status": request.status,
-        "decided": request.decision is not None,
-    })
+@app.post("/approve")
+async def approve(actor: str):
+    state.update(status="approved")  # Bug: actor is not saved.
+    return {"status": state["status"]}
 
-    request.approve("alice")
 
-    assert request.status == "approved"   # passes
-    # TraceMismatch: the model requires a decision for every approval,
-    # so status="approved" with decided=False cannot be explained.
+async def test_approve(client):
+    response = await client.post("/approve", params={"actor": "alice"})
+    assert response.json() == {"status": "approved"}  # Passes.
 ```
+
+The model requires the status and the decision to change in the same step.
+When the fixture also observes the stored decision, the test fails:
+
+```text
+TraceMismatch: Approval: no matching TLA+ path at observation 2
+```
+
+Observation 1 is the state before the request, and observation 2 is the state after it.
+
+### A stale read
+
+Two clients each withdraw 7 from a balance of 10. Both read the balance before
+either withdrawal settles.
+
+```python
+def settle(self, client):
+    if self.quotes[client] >= 7:  # Bug: uses the balance read earlier.
+        self.balance -= 7
+        self.requests[client] = "paid"
+    else:
+        self.requests[client] = "refused"
+    return self.requests[client]
+
+
+def test_overlapping_withdrawals(account):
+    account.read("a")
+    account.read("b")
+    assert account.settle("a") == "paid"                # Passes.
+    assert account.settle("b") in {"paid", "refused"}   # Passes.
+```
+
+Both withdrawals are paid and the balance ends at -4. The model allows the
+second withdrawal only if the current balance covers it, so the test fails at
+the second `settle`:
+
+```text
+TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
+```
+
+An assertion on the balance would also catch this bug, but someone has to
+remember to write it in each test. The model applies the same rule to every
+test that uses it.
 
 ## Approach
 
-Write the state machine once as a TLA+ model, and let fixtures record what
-your code actually did during a test. The plugin checks that observed trace
-against the model and fails at the first observation the model cannot explain.
-
-![Terminal demo: ordinary tests pass, then pytest-tlaplus rejects a trace the TLA+ model cannot explain](docs/assets/demo.svg)
+1. Write the allowed states and transitions as a TLA+ model, and use a pytest fixture to record the application's state after each step.
+2. After the test body passes, TLC checks whether one path through the model explains every recorded state, and the test fails at the first one it cannot explain.
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
