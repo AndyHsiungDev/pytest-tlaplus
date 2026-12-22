@@ -6,6 +6,7 @@ edit_uri: edit/main/docs/
 nav:
   - Home: index.md
   - Quickstart: quickstart.md
+  - Test API endpoints: api-endpoints.md
   - Adopt an existing model: existing-project.md
   - Trace verification:
       - Runtime and limitations: runtime.md

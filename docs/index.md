@@ -11,6 +11,9 @@ approval, pytest reports the first observation it cannot explain.
 
 [Run the quickstart](quickstart.md) to check one passing trace and one failing trace.
 
+[Test API endpoints](api-endpoints.md) to catch a missing write behind a successful
+FastAPI response, then check payment and shipping together.
+
 Already have a model and tests? [Check the model and reuse a fixture](existing-project.md).
 
 ## How it works

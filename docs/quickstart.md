@@ -132,3 +132,6 @@ Both tests use the same model. FastAPI reads in-memory state after an HTTP
 request. Django reloads a row after an atomic operation. The snapshot function
 keeps database details out of the contract. See the [example guide](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 for adapting this pattern and checking the model independently.
+
+Next, [test API endpoints](api-endpoints.md) by dropping a write in a copy
+of the FastAPI example and checking a two-request workflow against SQLite.
