@@ -4,7 +4,7 @@
 [![PyPI](https://img.shields.io/pypi/v/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![Python](https://img.shields.io/pypi/pyversions/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
 [![codecov](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus/branch/main/graph/badge.svg)](https://codecov.io/gh/AndyHsiungDev/pytest-tlaplus)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/LICENSE)
 
 Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
@@ -25,34 +25,43 @@ program did in a given test.
 
 ![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
-## What failures look like
+## Failed test examples
 
-### A missing write
+An incorrect state transition
 
-The handler reports an approval but doesn't store who approved it.
+An order can be placed only after its approval is complete. The code places
+the order without checking the status of the related approval.
 
 ```python
-@app.post("/approve")
-async def approve(actor: str):
-    state.update(status="approved")  # Bug: actor is not saved.
-    return {"status": state["status"]}
+def place_order(order):
+    order.status = "placed"  # Bug: order.approval.status is not checked.
 
 
-async def test_approve(client):
-    response = await client.post("/approve", params={"actor": "alice"})
-    assert response.json() == {"status": "approved"}  # Passes.
+def test_place_order(order):  # order.approval.status is "pending".
+    place_order(order)
+    assert order.status == "placed"  # Passes.
 ```
 
-The model requires the status and the decision to change in the same step.
-When the fixture also observes the stored decision, the test fails:
+The model allows the transition only when the approval is complete:
+
+```tla
+PlaceOrder == /\ order = "draft"
+              /\ approval = "complete"
+              /\ order' = "placed"
+              /\ UNCHANGED approval
+```
+
+When the fixture observes the status of both the order and its approval, the
+test fails:
 
 ```text
-TraceMismatch: Approval: no matching TLA+ path at observation 2
+TraceMismatch: OrderApproval: no matching TLA+ path at observation 2
 ```
 
-Observation 1 is the state before the request, and observation 2 is the state after it.
+Observation 1 is a draft order with a pending approval. Observation 2 is a
+placed order whose approval is still pending, which the model does not allow.
 
-### A stale read
+A stale read
 
 Two clients each withdraw 7 from a balance of 10. Both read the balance before
 either withdrawal settles.
