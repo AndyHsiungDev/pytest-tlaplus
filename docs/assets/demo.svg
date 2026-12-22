@@ -1,15 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="484" viewBox="0 0 880 484" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">
-<rect width="880" height="484" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="490" viewBox="0 0 880 490" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">
+<rect width="880" height="490" rx="10" fill="#0d1117"/>
 <circle cx="24" cy="24" r="6" fill="#f85149"/><circle cx="46" cy="24" r="6" fill="#d29922"/><circle cx="68" cy="24" r="6" fill="#3fb950"/>
-<text x="440" y="30" fill="#8b949e" text-anchor="middle" font-size="13">pytest-tlaplus: tests pass, model disagrees</text>
-<text x="28" y="72" fill="#e6edf3" xml:space="preserve">$ python -m pytest -q</text>
-<text x="28" y="98" fill="#3fb950" xml:space="preserve">..                                                              [100%]</text>
-<text x="28" y="124" fill="#3fb950" xml:space="preserve">2 passed in 0.41s</text>
-<text x="28" y="176" fill="#8b949e" xml:space="preserve"># The agent's change passes every assertion - but it stopped</text>
-<text x="28" y="202" fill="#8b949e" xml:space="preserve"># recording the payment. The TLA+ model notices:</text>
-<text x="28" y="254" fill="#e6edf3" xml:space="preserve">$ ORDER_FAULT=implementation python -m pytest -m tla</text>
-<text x="28" y="280" fill="#f85149" xml:space="preserve">F                                                               [100%]</text>
-<text x="28" y="332" fill="#f85149" xml:space="preserve">FAILED tests/test_trace.py::test_order_lifecycle</text>
-<text x="28" y="358" fill="#f85149" xml:space="preserve">TraceMismatch: No bounded path at observation 2</text>
-<text x="28" y="410" fill="#8b949e" xml:space="preserve"># status='shipped' with paid=False is not a state the model allows.</text>
+<text x="440" y="30" fill="#8b949e" text-anchor="middle" font-size="13">pytest-tlaplus: the assertion passes, the trace does not</text>
+<text x="28" y="72" fill="#8b949e" xml:space="preserve"># order.py: the payment write is removed.</text>
+<text x="28" y="98" fill="#e6edf3" xml:space="preserve">  def pay(self):</text>
+<text x="28" y="124" fill="#f85149" xml:space="preserve">-     self.record_payment(db)</text>
+<text x="28" y="150" fill="#e6edf3" xml:space="preserve">      db.execute("UPDATE orders SET status = 'paid'")</text>
+<text x="28" y="202" fill="#e6edf3" xml:space="preserve">$ python -m pytest -q tests/test_order.py</text>
+<text x="28" y="228" fill="#3fb950" xml:space="preserve">.                                                               [100%]</text>
+<text x="28" y="254" fill="#3fb950" xml:space="preserve">1 passed in 0.01s</text>
+<text x="28" y="306" fill="#e6edf3" xml:space="preserve">$ python -m pytest -q tests/test_trace.py</text>
+<text x="28" y="332" fill="#f85149" xml:space="preserve">F                                                               [100%]</text>
+<text x="28" y="358" fill="#f85149" xml:space="preserve">FAILED tests/test_trace.py::test_payment</text>
+<text x="28" y="384" fill="#f85149" xml:space="preserve">TraceMismatch: Order: no matching TLA+ path at observation 2</text>
+<text x="28" y="436" fill="#8b949e" xml:space="preserve"># Observation 1: status='new'   paid=False</text>
+<text x="28" y="462" fill="#8b949e" xml:space="preserve"># Observation 2: status='paid'  paid=False   (model: paid=TRUE)</text>
 </svg>
