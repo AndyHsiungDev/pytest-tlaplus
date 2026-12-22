@@ -1,5 +1,10 @@
 # pytest-tlaplus
 
+[![PyPI](https://img.shields.io/pypi/v/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
+[![Python](https://img.shields.io/pypi/pyversions/pytest-tlaplus)](https://pypi.org/project/pytest-tlaplus/)
+[![Docs](https://readthedocs.org/projects/pytest-tlaplus/badge/?version=latest)](https://pytest-tlaplus.readthedocs.io/en/latest/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
@@ -14,6 +19,9 @@ need to maintain the intended state machine and business logic models to stay sa
 For an approval endpoint, a pytest-tlaplus fixture can also observe the stored
 decision. If the model requires a decision for every approval, pytest reports
 the first observation it cannot explain.
+
+
+![Terminal demo: ordinary tests pass, then pytest-tlaplus rejects a trace the TLA+ model cannot explain](docs/assets/demo.svg)
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
