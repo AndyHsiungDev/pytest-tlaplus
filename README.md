@@ -9,19 +9,86 @@ Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
-A newly introduced API endpoint returns success even though it updates the
-database record incorrectly. A test case that asserts on the response alone
-would still pass. Business logic layers are altered at a faster pace than
-business logic merges can happen via technical refactors. Agents work around
-the application layer and tests to accommodate business logic changes, and you
-need to maintain the intended state machine and business logic models to stay sane.
+## Why does this project need to exist?
 
-For an approval endpoint, a pytest-tlaplus fixture can also observe the stored
-decision. If the model requires a decision for every approval, pytest reports
-the first observation it cannot explain.
+A test asserts on the states it is scoped to check, while correctness is a
+property of every state and transition. A TLA+ model can define those rules,
+but it does not run against Python code. The model can be correct and the
+tests can pass while the application still breaks a rule.
+
+This project closes that gap by making the rules executable as a model, then
+judging the trace that real code produced. Model checking proves properties of
+a model within its configured bounds, and testing samples points in a program.
+Trace checking connects the two by asking whether the model allows what the
+program did in a given test.
+
+![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](docs/assets/demo.svg)
+
+## What failures look like
+
+### A missing write
+
+The handler reports an approval but doesn't store who approved it.
+
+```python
+@app.post("/approve")
+async def approve(actor: str):
+    state.update(status="approved")  # Bug: actor is not saved.
+    return {"status": state["status"]}
 
 
-![Terminal demo: ordinary tests pass, then pytest-tlaplus rejects a trace the TLA+ model cannot explain](docs/assets/demo.svg)
+async def test_approve(client):
+    response = await client.post("/approve", params={"actor": "alice"})
+    assert response.json() == {"status": "approved"}  # Passes.
+```
+
+The model requires the status and the decision to change in the same step.
+When the fixture also observes the stored decision, the test fails:
+
+```text
+TraceMismatch: Approval: no matching TLA+ path at observation 2
+```
+
+Observation 1 is the state before the request, and observation 2 is the state after it.
+
+### A stale read
+
+Two clients each withdraw 7 from a balance of 10. Both read the balance before
+either withdrawal settles.
+
+```python
+def settle(self, client):
+    if self.quotes[client] >= 7:  # Bug: uses the balance read earlier.
+        self.balance -= 7
+        self.requests[client] = "paid"
+    else:
+        self.requests[client] = "refused"
+    return self.requests[client]
+
+
+def test_overlapping_withdrawals(account):
+    account.read("a")
+    account.read("b")
+    assert account.settle("a") == "paid"                # Passes.
+    assert account.settle("b") in {"paid", "refused"}   # Passes.
+```
+
+Both withdrawals are paid and the balance ends at -4. The model allows the
+second withdrawal only if the current balance covers it, so the test fails at
+the second `settle`:
+
+```text
+TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
+```
+
+An assertion on the balance would also catch this bug, but someone has to
+remember to write it in each test. The model applies the same rule to every
+test that uses it.
+
+## Approach
+
+1. Write the allowed states and transitions as a TLA+ model, and use a pytest fixture to record the application's state after each step.
+2. After the test body passes, TLC checks whether one path through the model explains every recorded state, and the test fails at the first one it cannot explain.
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) · [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
