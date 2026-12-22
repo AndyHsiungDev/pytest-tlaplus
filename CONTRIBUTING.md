@@ -47,7 +47,7 @@ python -m mkdocs serve
    public behavior changes. Keep optional framework imports out of the plugin.
 4. Include the motivation, commands run and any skipped checks in the PR.
    For changes to protected writers, review the [impact workflow](docs/regression.md)
-   and the bindings in `pytest-tla.toml`.
+   and the bindings in `pytest-tlaplus.toml`.
 
 ## Check distribution artifacts
 

@@ -47,7 +47,7 @@ def commit(root, files):
 
 def setup(root):
     return commit(root, {
-        "pytest-tla.toml": INVENTORY, "Approval.tla": MODEL.read_text(),
+        "pytest-tlaplus.toml": INVENTORY, "Approval.tla": MODEL.read_text(),
         "service.py": "item.decision = actor", "test_flow.py": SOURCE,
     })
 
@@ -66,8 +66,8 @@ def evidence(writer="service.py"):
     ({"jobs.py": 'Request.objects.get_or_create(decision=True)'}, "review"),
     ({"jobs.py": 'request.save(update_fields=["decision"])'}, "review"),
     ({"test_flow.py": "def test_approve(): pass"}, "review"),
-    ({"pytest-tla.toml": INVENTORY.replace("steps = 1", "steps = 0")}, "review"),
-    ({"pytest-tla.toml": ""}, "review"),
+    ({"pytest-tlaplus.toml": INVENTORY.replace("steps = 1", "steps = 0")}, "review"),
+    ({"pytest-tlaplus.toml": ""}, "review"),
     ({"README.md": "help"}, "unaffected"),
     ({"unrelated.py": "x=1"}, "checked"),
 ])
@@ -109,7 +109,7 @@ def test_unexecuted_writer_and_lost_binding_fail_ci(pytester):
 def test_missing_required_writer_and_changed_profile(tmp_path):
     base = setup(tmp_path)
     profile = INVENTORY + 'required_writers = ["service.py"]\n'
-    head = commit(tmp_path, {"pytest-tla.toml": profile})
+    head = commit(tmp_path, {"pytest-tlaplus.toml": profile})
     later = commit(tmp_path, {"service.py": "item.decision = user"})
     records = evidence()
     records[NODE]["writers"] = []
@@ -164,7 +164,7 @@ def test_checked_out_model_must_match_committed_bytes(pytester):
 
 def test_stale_writers_do_not_discharge_obligations(tmp_path):
     base = commit(tmp_path, {
-        "pytest-tla.toml": INVENTORY + 'required_writers = ["service.py"]\n',
+        "pytest-tlaplus.toml": INVENTORY + 'required_writers = ["service.py"]\n',
         "Approval.tla": MODEL.read_text(), "test_flow.py": SOURCE, "service.py": "",
     })
     head = commit(tmp_path, {"service.py": "item.decision = actor"})
@@ -179,7 +179,7 @@ def test_stale_writers_do_not_discharge_obligations(tmp_path):
 def test_checked_out_import_must_match_committed_bytes(pytester):
     root = pytester.path
     base = commit(root, {
-        "pytest-tla.toml": INVENTORY.replace("Approval.tla", "Public.tla"),
+        "pytest-tlaplus.toml": INVENTORY.replace("Approval.tla", "Public.tla"),
         "Public.tla": "---- MODULE Public ----\nEXTENDS Approval\n====\n",
         "Approval.tla": MODEL.read_text(), "service.py": "item.decision = actor",
         "test_flow.py": SOURCE.replace("Approval.tla", "Public.tla"),
@@ -202,7 +202,7 @@ def test_dependency_mismatch_is_independent_of_node_order(tmp_path, reverse):
         nodes.reverse()
     profile = INVENTORY.replace(f'["{NODE}"]', json.dumps(nodes))
     base = commit(tmp_path, {
-        "pytest-tla.toml": profile, "Approval.tla": MODEL.read_text(),
+        "pytest-tlaplus.toml": profile, "Approval.tla": MODEL.read_text(),
         "Rules.tla": "rules", "test_flow.py": SOURCE, "service.py": "",
     })
     head = commit(tmp_path, {"service.py": "item.decision = actor"})

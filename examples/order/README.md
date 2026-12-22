@@ -22,7 +22,7 @@ python -m pytest -q
 pytest-tlaplus init --model specs/Order.tla
 pytest-tlaplus doctor
 python -m pytest --tla-model-check
-cat "$example/integration/trace.toml" >> pytest-tla.toml
+cat "$example/integration/trace.toml" >> pytest-tlaplus.toml
 cp "$example/integration/trace.py" tests/test_trace.py
 python -m pytest -q --tla-report=report.json
 ```

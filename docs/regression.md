@@ -246,7 +246,7 @@ every example under that node. Ordinary tests retain their single record.
 
 ## Require evidence on a pull request
 
-The [sample inventory](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/pytest-tla.toml) protects the approval example's
+The [sample inventory](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/pytest-tlaplus.toml) protects the approval example's
 `decision` attribute. Replace its paths, scenario and exact parametrized node IDs
 with your own. `steps` is the minimum number of transitions. List known writer
 files and call `tla.writer("relative/path.py")` at writes. A required writer
@@ -290,7 +290,7 @@ its own tests. This check alone cannot establish that every writer was exercised
 | Reproduce an order-sensitive failure | [Replay saved commands and shrink payloads with Hypothesis](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/tests/test_replay.py) |
 | Check every Hypothesis example separately | [Generate callback and retry orders](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/test_generated_delivery.py) and [read the report](regression.md#check-generated-examples) |
 | Measure the cost of trace verification | [Compare JVM startup, search and recorder costs](bounded-search.md#timing-isolated-and-batched-checks) |
-| Require selected tests and flag new writers on PRs | [Inventory](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/pytest-tla.toml) and [GitHub Actions example](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/.github/workflows/regression.yml) |
+| Require selected tests and flag new writers on PRs | [Inventory](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/pytest-tlaplus.toml) and [GitHub Actions example](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/.github/workflows/regression.yml) |
 
 The sample inventory protects the approval example. Map your own project's
 writers and bindings before adopting the workflow.

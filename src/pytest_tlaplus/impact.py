@@ -47,7 +47,7 @@ def assess(root: Path, base: str, head: str, evidence: dict) -> dict:
         return git("show", f"{revision}:{name}")
 
     def inventory(revision):
-        path = "pytest-tla.toml"
+        path = "pytest-tlaplus.toml"
         if not git("ls-tree", revision, "--", path):
             return {}
         return tomllib.loads(read(revision, path)).get("contracts", {})

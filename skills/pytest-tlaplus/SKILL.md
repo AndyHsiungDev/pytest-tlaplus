@@ -5,7 +5,7 @@ description: Verify an existing TLA+ model with TLC and connect it to real pytes
 
 # Verify an existing project
 
-1. Locate the active Python environment, tests, fixtures, writers, model, local imports, profiles and existing `pytest-tla.toml`. Run the original tests first. Preserve application code, tests, regression cases, specification, constants, bounds and invariants. Report conflicts for review.
+1. Locate the active Python environment, tests, fixtures, writers, model, local imports, profiles and existing `pytest-tlaplus.toml`. Run the original tests first. Preserve application code, tests, regression cases, specification, constants, bounds and invariants. Report conflicts for review.
 2. Follow [model compatibility](references/model.md). Run the original standalone profile before writing integration code. A failed or incomplete search is unresolved until diagnosed.
 3. Map actions to real calls and each observed field to an independent read. Identify commit, rollback, asynchronous completion and retry boundaries. Label every guessed mapping and list unmapped behavior. Follow [observation](references/observation.md).
 4. Add a deterministic marked regression using the existing fixture. Keep the business assertions. Confirm the exact initial and post-operation observations with synthetic data. Never construct snapshots from expected outcomes.
