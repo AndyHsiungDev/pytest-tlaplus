@@ -98,8 +98,13 @@ def pytest_pycollect_makeitem():
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
-    if not session.config.option.collectonly:
+    if not session.config.option.collectonly and not hasattr(session.config, "workerinput"):
         session.config.stash[_required] = _obligations.required(session.items)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    _obligations.reject_distributed_scenario(item)
 
 
 @pytest.fixture
