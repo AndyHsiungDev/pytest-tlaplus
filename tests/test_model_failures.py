@@ -1,0 +1,214 @@
+"""TLC runs that end without a usable verdict, and models that fail on their own."""
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from examples.test_decision_audit import approval
+from pytest_tlaplus import Contract, ToolError
+from pytest_tlaplus.coverage import explore
+from pytest_tlaplus.mutations import audit_mutations
+from tests.test_coverage import CALLBACK, DELIVERY
+from tests.test_models import project, run
+from tests.test_mutations import run as approve
+
+PENDING = dict(status="pending", decided=False)
+APPROVED = dict(status="approved", decided=True)
+
+
+def wrap_tlc(monkeypatch, *, before=None, after=None):
+    """Run the real TLC, with a change to its surroundings or its result."""
+    original = subprocess.run
+
+    def wrapped(command, **kwargs):
+        if before:
+            before()
+        result = original(command, **kwargs)
+        if after:
+            after(result, Path(kwargs["cwd"]))
+        return result
+
+    monkeypatch.setattr(subprocess, "run", wrapped)
+
+
+def rewrite(*replacements):
+    def change(result, work):
+        for pattern, replacement in replacements:
+            result.stdout, count = re.subn(pattern, replacement, result.stdout, flags=re.M | re.S)
+            assert count == 1, pattern
+    return change
+
+
+def model_check(project, change, config=""):
+    module = project / "specs/Order.tla"
+    source = module.read_text()
+    assert change(source) != source or config
+    module.write_text(change(source))
+    cfg = module.with_suffix(".cfg")
+    cfg.write_text(cfg.read_text() + config)
+    return run(project, "--tla-model-check", ok=False)
+
+
+def test_an_initial_state_that_breaks_the_invariant_is_shown(project):
+    output = model_check(project, lambda s: s.replace("shipped = FALSE", "shipped = TRUE", 1))
+    assert "PropertyViolation" in output and "ToolError" not in output
+    assert "PaymentBeforeShipping is violated by the initial state" in output
+    assert "State 1" in output and "shipped = TRUE" in output
+
+
+LIVENESS = "EventuallyPaid == <>paid\nEventuallyShipped == <>shipped\n===="
+
+
+@pytest.mark.parametrize(("config", "named"), [
+    ("PROPERTY EventuallyShipped\n", True),
+    ("PROPERTY EventuallyShipped\nPROPERTY EventuallyPaid\n", False),
+])
+def test_a_temporal_violation_names_the_property_only_when_it_is_certain(project, config, named):
+    output = model_check(project, lambda s: s.replace("====", LIVENESS), config)
+    assert "PropertyViolation" in output and "Temporal properties were violated" in output
+    assert "State 1" in output
+    assert ("(EventuallyShipped)" in output) == named
+
+
+def test_a_model_without_initial_states_is_not_verified(project):
+    output = model_check(project, lambda s: s.replace("Init == ", "Init == /\\ FALSE\n        "))
+    assert "ToolError" in output and "no initial states" in output
+
+
+def test_an_unreadable_model_is_a_tool_error(project, monkeypatch):
+    from pytest_tlaplus._tlc import standalone
+
+    config = project / "specs/Order.cfg"
+    config.unlink()
+    with pytest.raises(ToolError, match="Cannot stage"):
+        standalone(project / "specs/Order.tla", config)
+
+
+@pytest.mark.parametrize(("source", "message"), [
+    (None, "Cannot find TLA"),
+    (lambda s: s.replace('status = "pending"\n', 'status = "pending" /\\ FALSE\n', 1), "no initial states"),
+])
+def test_an_unusable_mutant_is_neither_killed_nor_survived(tmp_path, source, message):
+    mutant = tmp_path / "Approval.tla"
+    if source:
+        original = approval.module.read_text()
+        assert source(original) != original
+        mutant.write_text(source(original))
+    with pytest.raises(ToolError, match=message):
+        audit_mutations(approval, "approve", "DecisionRecorded", mutant, approve)
+
+
+@pytest.mark.parametrize(("java", "message"), [(False, "Install Java"), (True, "Could not run TLC")])
+def test_java_that_cannot_start_is_a_tool_error(tmp_path, monkeypatch, java, message):
+    if java:
+        (tmp_path / "java").write_text("not executable")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(ToolError, match=message):
+        approval.check([PENDING, APPROVED], scenario="approve")
+
+
+@pytest.mark.parametrize(("event", "message"), [
+    ("appears", "Unexpected imported module"),
+    ("changes", "changed during verification"),
+    ("disappears", "Cannot read imported module"),
+])
+def test_an_import_that_moves_during_the_run_earns_no_verdict(tmp_path, monkeypatch, event, message):
+    module = tmp_path / "Public.tla"
+    module.write_text("---- MODULE Public ----\nEXTENDS Approval\n====\n")
+    imported = tmp_path / "Approval.tla"
+    source = approval.module.read_text()
+    if event == "appears":
+        wrap_tlc(monkeypatch, before=lambda: imported.write_text(source))
+    else:
+        imported.write_text(source)
+        move = imported.unlink if event == "disappears" else lambda: imported.write_text(source + "\n")
+        wrap_tlc(monkeypatch, after=lambda result, work: move())
+    with pytest.raises(ToolError, match=message):
+        Contract(module, ("status", "decided")).check([PENDING, APPROVED])
+
+
+INITIAL = r"^(Finished computing initial states: )[^\n]+"
+TOTALS = r"^\d+ states generated, \d+ distinct states found, 0 states left on queue\.$"
+
+
+def totals(generated, distinct):
+    return TOTALS, f"{generated} states generated, {distinct} distinct states found, 0 states left on queue."
+
+
+@pytest.mark.parametrize("replacements", [
+    [(INITIAL, r"\1an unknown number at 2026-01-01 00:00:00.")],
+    [(INITIAL, r"\g<1>0 distinct states generated at 2026-01-01 00:00:00.")],
+    [totals(2, 3)],
+], ids=["unknown count", "states without a start", "more distinct than generated"])
+def test_contradictory_totals_are_a_tool_error(monkeypatch, replacements):
+    wrap_tlc(monkeypatch, after=rewrite(*replacements))
+    with pytest.raises(ToolError, match="Unexpected TLC result"):
+        approval.check([PENDING, APPROVED], scenario="approve")
+
+
+def test_an_unknown_exit_status_is_a_tool_error(monkeypatch):
+    def abort(result, work):
+        result.returncode = 75
+
+    wrap_tlc(monkeypatch, after=abort)
+    with pytest.raises(ToolError, match="exit 75"):
+        approval.check([PENDING, APPROVED], scenario="approve")
+
+
+def test_a_witness_must_cover_every_observation(monkeypatch):
+    wrap_tlc(monkeypatch, after=rewrite(
+        (r"^State 3: <.*?\n\n", ""), (r"graph search is 3\.", "graph search is 2."),
+    ))
+    with pytest.raises(ToolError, match="Incomplete TLC trace witness"):
+        DELIVERY.check(CALLBACK)
+
+
+def test_a_mismatch_cannot_come_from_a_search_that_reached_the_end(monkeypatch):
+    wrap_tlc(monkeypatch, after=rewrite(totals(2, 2), (r"graph search is 1\.", "graph search is 2.")))
+    with pytest.raises(ToolError, match="contradicts"):
+        approval.check([PENDING, dict(APPROVED, decided=False)], scenario="approve")
+
+
+def graph(change):
+    def damage(result, work):
+        path = work / "graph.dot"
+        original = path.read_text()
+        changed = change(original)
+        assert changed != original
+        path.write_text(changed)
+    return damage
+
+
+NODE = r"(?m)^(-?\d+ \[label=.*style = filled.*)$"
+
+
+@pytest.mark.parametrize(("damage", "message"), [
+    (lambda result, work: (work / "graph.dot").unlink(), "Cannot read TLC graph"),
+    (graph(lambda text: re.sub(NODE, r"\1\n\1", text, count=1)), "Duplicate TLC state"),
+    (graph(lambda text: re.sub(r"writes = 0", r"writes = 0\\n/\\\\ writes = 0", text, count=1)),
+     "Duplicate field"),
+    (graph(lambda text: re.sub(r'(?m)^(-?\d+ -> -?\d+) .*$', r"\1;", text, count=1)),
+     "Unsupported TLC graph entry"),
+    (graph(lambda text: re.sub(r"(?m)^-?\d+ -> .*\n", "", text, count=1)), "missing action labels"),
+], ids=["missing", "repeated state", "repeated field", "unlabelled edge", "lost edge"])
+def test_a_damaged_graph_is_not_an_inventory(monkeypatch, damage, message):
+    wrap_tlc(monkeypatch, after=damage)
+    with pytest.raises(ToolError, match=message):
+        explore(DELIVERY, steps=2)
+
+
+def test_a_state_that_is_not_scalar_cannot_be_explored(tmp_path):
+    module = tmp_path / "Bag.tla"
+    module.write_text("---- MODULE Bag ----\nVARIABLE items\nInit == items = {1}\n"
+                      "Next == items' = {}\n====\n")
+    with pytest.raises(ToolError, match="Unsupported TLC state"):
+        explore(Contract(module, ("items",)), steps=1)
+
+
+def test_a_field_that_the_model_does_not_have_cannot_be_explored():
+    with pytest.raises(ValueError, match="projected fields"):
+        explore(Contract(approval.module, ("status", "approver")), steps=1).report({"t": [
+            dict(status="pending", approver="none"), dict(status="approved", approver="alice"),
+        ]})

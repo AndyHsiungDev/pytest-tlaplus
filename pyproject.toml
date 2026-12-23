@@ -45,6 +45,16 @@ pytest_tlaplus = "pytest_tlaplus.plugin"
 [tool.pytest.ini_options]
 testpaths = ["tests", "examples"]
 
+# pytest loads the plugin before pytest-cov can start and many tests run it in a child
+# process, so coverage starts first and follows child processes.
+[tool.coverage.run]
+source_pkgs = ["pytest_tlaplus"]
+parallel = true
+patch = ["subprocess"]
+
+[tool.coverage.paths]
+source = ["src/pytest_tlaplus", "*/site-packages/pytest_tlaplus"]
+
 [project.optional-dependencies]
 examples = ["django>=5.2", "fastapi", "httpx", "anyio>=4", "aiosqlite>=0.20"]
 generation = ["hypothesis>=6"]

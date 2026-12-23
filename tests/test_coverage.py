@@ -98,3 +98,19 @@ def test_undefined_predicate_is_unresolved():
     assert report["guards"]["unresolved"] == ["retry-enabled"]
     assert report["activations"]["unresolved"] == ["active"]
     assert not report["guards"]["unreachable"]
+
+
+@pytest.mark.parametrize("bound", [dict(steps=0), dict(steps=1, limit=0)])
+def test_a_search_needs_positive_bounds(bound):
+    with pytest.raises(ValueError, match="positive step and path limits"):
+        explore(DELIVERY, **bound)
+
+
+def test_a_report_refuses_unknown_categories_and_longer_traces():
+    inventory = explore(DELIVERY, steps=1)
+    with pytest.raises(ValueError, match="Unknown coverage category"):
+        inventory.report({}, required={"branches": ["retry"]})
+    with pytest.raises(TraceMismatch, match="No bounded schedule explains long"):
+        inventory.report({"long": CALLBACK})
+    with pytest.raises(ValueError, match="visible step"):
+        inventory.checkpoints(CALLBACK, stutter_at=(2, 3))
