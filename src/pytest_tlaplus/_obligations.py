@@ -26,14 +26,21 @@ def parametrize(metafunc: pytest.Metafunc) -> None:
     if declaration is None:
         return
     _, scenario = declaration
-    if hasattr(metafunc.config, "workerinput"):
-        raise pytest.UsageError("TLA+ scenario obligations require a single pytest process")
     if not scenario.faults:
         return
     if "tla_fault" not in metafunc.fixturenames:
         raise pytest.UsageError(f"Scenario {scenario.name!r} requires the tla_fault fixture")
     variants = _variants(scenario)
     metafunc.parametrize("tla_fault", variants, ids=[fault or "control" for fault in variants])
+
+
+def reject_distributed_scenario(item: pytest.Item) -> None:
+    """Fail an unsupported scenario before its fixtures run, not during collection."""
+    if (
+        hasattr(item.config, "workerinput")
+        and _declaration(item.get_closest_marker("tla")) is not None
+    ):
+        pytest.fail("TLA+ scenario obligations require a single pytest process", pytrace=False)
 
 
 @dataclass

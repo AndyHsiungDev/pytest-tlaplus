@@ -116,7 +116,9 @@ depend on their execution order.
 - The terminal summary names the pytest node for each passing, skipped or
   deselected case in a required group. Check the process exit code
   in CI even if individual selected tests passed. Collection-only runs do not
-  require evidence. Use a single pytest process for scenario contracts.
+  require evidence. Use a single pytest process for scenario contracts. With
+  pytest-xdist, selected scenario tests report an error before their fixtures
+  run, while unrelated tests in the same module still run.
 - A contract absent from all selected tests is undiscoverable. The plugin
   cannot detect deletion of its last binding or an entirely filtered-out
   input combination. Run the complete contract suite in CI.

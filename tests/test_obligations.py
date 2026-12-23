@@ -220,3 +220,26 @@ def test_truthy_values_cannot_accidentally_satisfy_a_predicate(suite):
     result = suite(source)
     result.assert_outcomes(passed=1, failed=1)
     result.stdout.fnmatch_lines(["*approve*must return a bool*"])
+
+
+@pytest.mark.parametrize(("options", "errors"), [([], 3), (["-k", "unrelated"], 0)])
+def test_xdist_isolates_scenario_tests_from_unrelated_tests(suite, options, errors):
+    pytest.importorskip("xdist")
+    source = FAULT_TEST + """
+
+approval_no_fault = contract(Scenario("approve", activated=approved))
+
+
+@pytest.mark.tla(approval_no_fault, scenario="approve")
+def test_one_visit(tla):
+    pytest.fail("Unsupported scenario test body must not run")
+
+
+def test_unrelated():
+    pass
+"""
+    result = suite(source, "-n", "2", *options)
+    result.assert_outcomes(passed=1, errors=errors)
+    assert result.ret == (pytest.ExitCode.TESTS_FAILED if errors else pytest.ExitCode.OK)
+    if errors:
+        result.stdout.fnmatch_lines(["*TLA+ scenario obligations require a single pytest process*"])
