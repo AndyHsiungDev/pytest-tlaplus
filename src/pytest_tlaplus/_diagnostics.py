@@ -52,6 +52,15 @@ def _scalar(value):
     return {"unsupported": type(value).__name__}
 
 
+def _path_count(count: int) -> int | str:
+    # Both JSON and terminal output use Python's bounded decimal conversion.
+    try:
+        str(count)
+    except ValueError:
+        return hex(count)
+    return count
+
+
 def describe(
     result: Match | None, recording: Recording, profile: dict | None, *,
     scenario: str | None, fault: str | None, error: Exception | None, explain: bool,
@@ -83,7 +92,7 @@ def describe(
 
     names = _hidden_names(result)
     possible = [sorted({name for _, name, _ in gap}) for gap in result.edges]
-    record.update(path_count=result.path_count, hidden_names=names, possible_actions=possible,
+    record.update(path_count=_path_count(result.path_count), hidden_names=names, possible_actions=possible,
                   necessary_actions=[names[0] if len(names) == 1 else None for names in possible])
     if explain and result.witness:
         record.update(_hidden_choices(result, names))

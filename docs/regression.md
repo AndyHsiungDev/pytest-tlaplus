@@ -53,6 +53,8 @@ original node IDs, including when xdist adds group suffixes.
 - `diagnostics` and `failures` contain ordered lists by node ID. Look for
   the first rejection, changed fields and all distinct legal alternatives.
   A failed application assertion includes its prefix check under `trace`.
+  `path_count` is an integer unless it exceeds Python’s decimal conversion
+  limit. In that case it is an exact hexadecimal string starting with `0x`.
 - `--tla-explain` shows possible and required actions, hidden values and
   an example witness. A hidden choice is a model inference. Reports can
   contain application data even on failures. Restrict access to artifacts.

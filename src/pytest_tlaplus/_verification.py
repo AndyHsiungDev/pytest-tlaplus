@@ -68,6 +68,8 @@ class Verification:
             outcome.failures.append(record)
             self._coverage(result, profile, record["message"])
             if self.generated:
+                if isinstance(exc, ToolError):
+                    raise ToolError(record["message"]) from None
                 raise
             pytest.fail(_diagnostics.render(record), pytrace=False)
 
@@ -126,7 +128,7 @@ class Verification:
                 profile["dependencies"] = result.graph.dependencies
         except (ValueError, ToolError) as exc:
             record = self._describe(None, recording, profile, exc)
-            self._coverage(None, profile, str(exc))
+            self._coverage(None, profile, record["message"])
             return dict(record, verdict="unavailable"), _diagnostics.render(record)
         self._coverage(result, profile)
         if details := result.rejection:

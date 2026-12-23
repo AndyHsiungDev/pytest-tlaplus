@@ -135,7 +135,7 @@ Valid == ~x
         load(module, TraceConfig(), ("x",), ("Valid",))
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "missing", "unresolved", "invalid"])
+@pytest.mark.parametrize("damage", ["duplicate", "missing", "partial", "wrong kind", "unresolved", "invalid"])
 def test_unreliable_variable_metadata_is_unresolved(tmp_path, monkeypatch, damage):
     model = gate(tmp_path)
     run = subprocess.run
@@ -150,6 +150,10 @@ def test_unreliable_variable_metadata_is_unresolved(tmp_path, monkeypatch, damag
         elif damage == "missing":
             for ref in refs:
                 module.remove(ref)
+        elif damage == "partial":
+            module.remove(refs[-1])
+        elif damage == "wrong kind":
+            root.find(".//OpDeclNode[kind='3']/kind").text = "2"
         elif damage == "unresolved":
             refs[0].find("UID").text = "999999999"
         else:

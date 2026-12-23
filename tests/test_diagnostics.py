@@ -1,7 +1,5 @@
 import json
 
-import pytest
-
 from tests.gate import gate, visits
 
 pytest_plugins = ["pytester"]
@@ -157,3 +155,20 @@ def test_known(tla, end):
     assert failure["counterexample"]["actions"] == ["Enter", "Enter"]
     assert all("test_known" not in node for node in report["evidence"])
     assert "KNOWN VIOLATION" in result.stdout.str()
+
+
+def test_large_path_count_survives_json_and_terminal_output():
+    from pytest_tlaplus._diagnostics import describe, render
+    from pytest_tlaplus._recorder import Recording
+    from tests.test_matching import check, state
+
+    size = 14_300
+    result = check({"s": state(0)}, {"s": (("Wait", "s"), ("Idle", "s"))}, *([0] * size))
+    rows = Recording([{"x": 0}] * size, [], [None] * size)
+    record = describe(result, rows, None, scenario=None, fault=None, error=None, explain=True)
+    count = json.loads(json.dumps(record))["path_count"]
+    if isinstance(count, str):
+        assert count.startswith("0x")
+        count = int(count, 16)
+    assert count == 2 ** (size - 1)
+    assert "Compatible paths" in render(record)

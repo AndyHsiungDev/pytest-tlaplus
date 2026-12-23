@@ -44,21 +44,35 @@ def _declarations(xml: str, name: str) -> tuple[str, ...]:
         entries[uid.text] = node
     module, = (n for n in entries.values()
                if n.tag == "ModuleNode" and n.findtext("uniquename") == name)
-    seen, names = set(), []
-    for ref in module.findall("OpDeclNodeRef"):
-        uid, = ref.findall("UID")
-        decl = entries.get(uid.text)
-        if uid.text in seen or decl is None or decl.tag != "OpDeclNode":
-            raise ValueError("unresolved or duplicate declaration")
-        seen.add(uid.text)
+    variables = {}
+    for uid, decl in entries.items():
+        if decl.tag != "OpDeclNode":
+            continue
         kind, = decl.findall("kind")
+        level, = decl.findall("level")
         identifier, = decl.findall("uniquename")
-        if not identifier.text or kind.text not in ("2", "3"):
+        if not identifier.text or (kind.text, level.text) not in (("2", "0"), ("3", "1")):
             raise ValueError("invalid declaration")
         if kind.text == "3":
             if not re.fullmatch(r"[A-Za-z0-9_]+", identifier.text):
                 raise ValueError("invalid state variable")
-            names.append(identifier.text)
+            variables[uid] = identifier.text
+
+    for ref in root.iter("OpDeclNodeRef"):
+        uid, = ref.findall("UID")
+        decl = entries.get(uid.text)
+        if decl is None or decl.tag != "OpDeclNode":
+            raise ValueError("unresolved declaration")
+    refs = [uid.text for uid in module.findall("OpDeclNodeRef/UID")]
+    seen = set(refs)
+    if len(seen) != len(refs):
+        raise ValueError("duplicate declaration")
+    # Only the formal variable of an INSTANCE substitution may be absent.
+    # References inside the replacement expression still need root entries.
+    substituted = {uid.text for uid in context.findall(".//Subst/OpDeclNodeRef/UID")}
+    if variables.keys() - seen - substituted:
+        raise ValueError("incomplete state variable declarations")
+    names = [variables[uid] for uid in seen if uid in variables]
     if not names or len(names) != len(set(names)):
         raise ValueError("expected distinct state variables")
     return tuple(sorted(names))

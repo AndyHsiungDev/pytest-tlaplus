@@ -157,6 +157,9 @@ def pytest_runtest_call(item: pytest.Item):
             session_key=_distributed.key(item.config), on_error=check.remember,
         ) as inputs:
             result = yield
+        # An explicit Hypothesis example can suppress a verification exception.
+        if check.outcome.failures:
+            pytest.fail(_diagnostics.render(check.outcome.failures[0]), pytrace=False)
         if pair:
             check.outcome.inputs = dict(inputs)
     else:

@@ -191,3 +191,47 @@ def test_different_generated_inputs_cannot_cover_each_others_faults(run):
     assert result.ret == pytest.ExitCode.TESTS_FAILED
     result.stdout.fnmatch_lines(["*different generated inputs*"])
     assert report["exitstatus"] == 1
+
+
+def test_an_expected_example_failure_cannot_hide_a_rejected_trace(run):
+    result, report = run(HEADER + """
+from pytest_tlaplus import TraceMismatch
+
+@pytest.mark.tla(DELIVERY)
+@settings(options, phases=[Phase.explicit])
+@given(ok=st.booleans())
+@example(ok=False).xfail(raises=TraceMismatch)
+@example(ok=True)
+def test_delivery(tla, ok):
+    tla.observe(callbackDone=False, retryDone=False, writes=0)
+    tla.observe(callbackDone=True, retryDone=False, writes=1 if ok else 2)
+""")
+    result.assert_outcomes(failed=1)
+    assert not report["complete"] and not report["evidence"]
+    assert report["failures"][NODE][0]["kind"] == "TraceMismatch"
+    assert not report["action_coverage"][0]["observed"]
+
+
+def test_generated_tool_error_does_not_publish_hidden_state(run):
+    result, report = run(HEADER + """
+from pytest_tlaplus import Contract, ToolError, Scenario
+
+contract = Contract(DELIVERY.module, DELIVERY.fields, scenarios=(Scenario("step", bool),))
+
+@pytest.mark.tla(contract, scenario="step")
+@settings(options, phases=[Phase.explicit])
+@given(ok=st.booleans())
+@example(ok=True)
+def test_delivery(tla, ok):
+    tla.observe(callbackDone=False, retryDone=False, writes=0)
+    tla.observe(callbackDone=True, retryDone=False, writes=1)
+
+def fail(*args, **kwargs):
+    raise ToolError("Invalid TLC graph" + chr(10) + "private-" + "state")
+
+Contract._graph = fail
+""")
+    result.assert_outcomes(failed=1)
+    assert "Invalid TLC graph" in result.stdout.str()
+    assert "private-state" not in result.stdout.str()
+    assert "private-state" not in json.dumps(report)

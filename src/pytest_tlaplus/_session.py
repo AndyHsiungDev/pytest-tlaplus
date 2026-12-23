@@ -154,6 +154,8 @@ def _status(node: Node, result: Outcome | None) -> tuple[str, str]:
         return "MISSING", "Incomplete pytest lifecycle"
     if any(p.wasxfail for p in phases.values()):
         return "MISSING", "Unexpected pass (XPASS)"
+    if result.failures:
+        return "FAILED", "Verification failure suppressed during test execution"
     if node.standalone:
         if result.standalone and result.standalone["status"] == "passed":
             return "PASS", ""
@@ -219,6 +221,7 @@ def finish(run: Run, *, exitstatus: int, policy: Policy = Policy()) -> Verdict:
     for node in run.manifest.nodes:
         result = results.get(node.nodeid)
         status, reason = statuses[node.nodeid]
+        unmet |= status == "FAILED"
         if status == "MISSING" and not (result and any(p.wasxfail for p in result.phases.values())):
             errors.append(f"Missing TLA+ verification: {node.nodeid} ({reason})")
         if node.standalone:
@@ -339,6 +342,8 @@ def _validate(node: Node, outcome: Outcome, case) -> None:
         _require(phase.status in ("passed", "failed", "skipped"))
         _require(isinstance(phase.reason, str) and type(phase.wasxfail) is bool)
     _require(type(outcome.missing_tool) is bool)
+    if outcome.failures:
+        _require(outcome.kind is None and outcome.phases["call"].status != "passed")
     if outcome.missing_tool:
         _require(outcome.phases["call"].status == "skipped" and not outcome.evidence)
     if node.standalone:
