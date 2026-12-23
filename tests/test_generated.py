@@ -172,7 +172,7 @@ def test_each_generated_fault_must_be_rejected(run):
 
     result, report = run(CHALLENGE.replace("payload=8", "payload=6"))
     result.assert_outcomes(passed=1, failed=1)
-    result.stdout.fnmatch_lines(["*survived trace validation*", "*MISSING*duplicate*"])
+    result.stdout.fnmatch_lines(["*survived trace validation*", "*FAILED*duplicate*"])
     assert list(report["evidence"]) == [f"{NODE}[control]"]
 
 

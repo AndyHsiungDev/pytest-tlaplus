@@ -163,3 +163,10 @@ def test_setup_watch_is_restored_before_teardown_even_on_failure(pytester):
     evidence = json.loads((pytester.path / "scope.json").read_text())["evidence"]
     assert list(evidence) == ["test_scope.py::test_approve[False]"]
     assert evidence["test_scope.py::test_approve[False]"]["writers"] == ["setup.py"]
+
+
+def test_public_recorder():
+    import pytest_tlaplus as package
+    from pytest_tlaplus._recorder import Recorder
+    assert "Recorder" in package.__all__
+    assert package.Recorder is Recorder

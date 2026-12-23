@@ -116,19 +116,19 @@ def test_different_defect_at_expected_step_does_not_count(suite):
 def test_a_selected_fault_requires_passing_control_evidence(suite):
     result = suite(FAULT_TEST, "-k", "lose_decision")
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    result.stdout.fnmatch_lines(["*MISSING*Approval*approve*control*"])
+    result.stdout.fnmatch_lines(["*NOT SELECTED*Approval*approve*control*"])
 
 
 def test_an_unexercised_scenario_is_reported(suite):
     result = suite(FAULT_TEST.replace("approval = contract(", 'approval = contract(Scenario("retry", activated=approved), '))
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    result.stdout.fnmatch_lines(["*MISSING*Approval*retry*control*"])
+    result.stdout.fnmatch_lines(["*NOT SELECTED*Approval*retry*control*"])
 
 
 def test_a_skipped_fault_cannot_discharge_an_obligation(suite):
     result = suite(FAULT_TEST.replace("    return {", '    if tla_fault: pytest.skip("unavailable")\n    return {'))
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    result.stdout.fnmatch_lines(["*MISSING*Approval*approve*lose_decision*"])
+    result.stdout.fnmatch_lines(["*SKIPPED*Approval*approve*lose_decision*unavailable*"])
 
 
 def test_a_fault_cannot_be_present_on_the_healthy_path(suite):
@@ -167,7 +167,7 @@ def test_approve(tla, item, tla_fault, actor):
     result = suite(source)
     result.assert_outcomes(passed=2, skipped=2)
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    result.stdout.fnmatch_lines(["*MISSING*Approval*approve*control*", "*MISSING*Approval*approve*lose_decision*"])
+    result.stdout.fnmatch_lines(["*SKIPPED*Approval*approve*control*unpaired*", "*SKIPPED*Approval*approve*lose_decision*unpaired*"])
 
 
 DUPLICATE_INPUTS = FAULT_TEST.replace(
@@ -203,7 +203,7 @@ def test_selecting_opposite_halves_of_duplicate_inputs_leaves_two_gaps(suite):
     )
     result.assert_outcomes(passed=2)
     assert result.ret == pytest.ExitCode.TESTS_FAILED
-    missing = [line for line in result.stdout.lines if line.startswith("MISSING")]
+    missing = [line for line in result.stdout.lines if line.startswith("NOT SELECTED")]
     assert len(missing) == 2
     assert any("approve / control " in line and "test_approve[control-second]" in line for line in missing)
     assert any("approve / lose_decision " in line and "test_approve[lose_decision-first]" in line for line in missing)
@@ -220,3 +220,20 @@ def test_truthy_values_cannot_accidentally_satisfy_a_predicate(suite):
     result = suite(source)
     result.assert_outcomes(passed=1, failed=1)
     result.stdout.fnmatch_lines(["*approve*must return a bool*"])
+
+
+@pytest.mark.parametrize(("options", "exitstatus"), [([], 1), (["--tla-partial"], 0)])
+def test_control_only_policy(suite, pytester, options, exitstatus):
+    control = "test_obligations.py::test_approve[control]"
+    result = suite(FAULT_TEST, control, "--tla-report=run.json", *options)
+    assert result.ret == exitstatus
+    report = json.loads((pytester.path / "run.json").read_text())
+    assert (report["verified"], report["required"], report["complete"]) == (1, 2, False)
+    assert list(report["evidence"]) == [control]
+    assert report["obligations"][1]["status"] == "NOT SELECTED"
+
+
+def test_partial_preserves_empty_selection_and_failure(suite):
+    assert suite(FAULT_TEST, "--tla-partial", "-k", "absent").ret == 5
+    broken = FAULT_TEST.replace('assert item["status"] == "approved"', 'assert False')
+    assert suite(broken, "--tla-partial", "-k", "control").ret == 1

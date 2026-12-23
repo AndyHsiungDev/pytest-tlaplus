@@ -15,16 +15,18 @@ from ._projection import Scalar
 class Recording:
     rows: list[dict[str, Scalar]]
     writers: list[str]
+    labels: list[str | None] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         # Predicates receive the trace during verification. Keep the export independent.
         return dict(steps=len(self.rows) - 1, rows=[row.copy() for row in self.rows],
-                    writers=self.writers)
+                    writers=self.writers, labels=self.labels.copy())
 
 
 @dataclass
 class _Execution:
     rows: list[dict[str, Scalar]] = field(default_factory=list)
+    labels: list[str | None] = field(default_factory=list)
     writers: set[str] = field(default_factory=set)
     patch: pytest.MonkeyPatch = field(default_factory=pytest.MonkeyPatch)
 
@@ -42,20 +44,29 @@ class Recorder:
         previous.patch.undo()
 
     @contextmanager
-    def execution(self, on_success: Callable[[Recording], None]) -> Iterator[None]:
+    def execution(
+        self, on_success: Callable[[Recording], None], *,
+        on_error: Callable[[Recording, BaseException], None] | None = None,
+    ) -> Iterator[None]:
         """Consume this execution and restore watches even on a discard or failure."""
+        current = self._current
         try:
             yield
-            recording = Recording(self._current.rows, sorted(self._current.writers))
-        finally:
+        except BaseException as exc:
             self.close()
-        on_success(recording)
+            if on_error:
+                on_error(Recording(current.rows, sorted(current.writers), current.labels), exc)
+            raise
+        else:
+            self.close()
+            on_success(Recording(current.rows, sorted(current.writers), current.labels))
 
     def writer(self, path: str) -> None:
         self._current.writers.add(path)
 
-    def observe(self, **fields: Scalar) -> None:
+    def observe(self, label: str | None = None, /, **fields: Scalar) -> None:
         self._current.rows.append(fields)
+        self._current.labels.append(label)
 
     @contextmanager
     def transaction(self, snapshot: Callable[[], Mapping[str, Scalar]]) -> Iterator[None]:

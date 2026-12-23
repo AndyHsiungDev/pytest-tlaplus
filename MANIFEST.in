@@ -7,3 +7,5 @@ include CONTRIBUTING.md CONTEXT.md tests/__init__.py
 recursive-include docs *.md *.mmd *.png
 prune docs/superpowers
 graft skills
+
+include src/pytest_tlaplus/py.typed
