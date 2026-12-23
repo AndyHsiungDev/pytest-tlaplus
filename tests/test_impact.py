@@ -61,6 +61,11 @@ def evidence(writer="service.py"):
 
 @pytest.mark.parametrize("files,expected", [
     ({"service.py": "item.decision = user"}, "checked"),
+    ({"jobs.py": "item.decision = user"}, "review"),
+    ({"jobs.py": "item.decision += user"}, "review"),
+    ({"jobs.py": 'row["decision"] = user'}, "review"),
+    ({"jobs.py": 'item.other = row["other"] = rows[key] = item.decision'}, "checked"),
+    ({"jobs.py": "def broken(:"}, "review"),
     ({"jobs.py": 'Request.objects.bulk_update(items, ["decision"])'}, "review"),
     ({"jobs.py": 'Request.objects.bulk_create([Request(decision="yes")])'}, "review"),
     ({"jobs.py": 'Request.objects.get_or_create(decision=True)'}, "review"),
@@ -79,7 +84,7 @@ def test_changes(tmp_path, files, expected):
     assert result["decision"] == expected
     assert result["base"] == base and result["head"] == head
     if "jobs.py" in files:
-        assert "jobs.py" in str(result["gaps"])
+        assert ("jobs.py" in str(result["gaps"])) == (expected == "review")
     if expected == "unaffected":
         assert not result["selected"]
 
@@ -227,3 +232,68 @@ def test_pr_checks_every_generated_history_under_the_registered_node(tmp_path):
     ]:
         result = assess(tmp_path, base, "HEAD", {NODE: {"examples": examples}})
         assert result["decision"] == decision
+
+
+@pytest.mark.parametrize(("change", "gap"), [
+    ({"steps": 0, "rows": []}, "invalid rows"),
+    ({"dependencies": None}, "missing dependencies"),
+    ({"dependencies": {"../Rules.tla": "0"}}, "Invalid dependency path for approval"),
+    ({"dependencies": {"Rules.tla": "0"}}, "Missing dependency Rules.tla for approval"),
+    ({"writers": None}, "invalid writers"),
+    ({"writers": None}, "Invalid writers for"),
+])
+def test_malformed_evidence_is_a_gap(tmp_path, change, gap):
+    base = setup(tmp_path)
+    head = commit(tmp_path, {"service.py": "item.decision = user"})
+    records = evidence()
+    records[NODE].update(change)
+    report = assess(tmp_path, base, head, records)
+    assert report["decision"] == "review"
+    assert gap in str(report["gaps"])
+
+
+@pytest.mark.parametrize(("profile", "gap"), [
+    (("steps = 1", "steps = 2"), "Insufficient steps for"),
+    (("steps = 1", 'steps = 1\nscenario = "approve"'), "Missing scenario for"),
+])
+def test_evidence_must_meet_the_registered_profile(tmp_path, profile, gap):
+    base = commit(tmp_path, {
+        "pytest-tlaplus.toml": INVENTORY.replace(*profile), "Approval.tla": MODEL.read_text(),
+        "service.py": "", "test_flow.py": SOURCE,
+    })
+    head = commit(tmp_path, {"service.py": "item.decision = user"})
+    report = assess(tmp_path, base, head, evidence())
+    assert [gap in entry for entry in report["gaps"]] == [True]
+
+
+@pytest.mark.parametrize(("inventory", "files", "gap"), [
+    (INVENTORY, {"Approval.tla": MODEL.read_text() + "\n"}, "Review changed model Approval.tla"),
+    (INVENTORY.replace("Approval.tla", "Absent.tla"), {}, "Missing model Absent.tla"),
+    (INVENTORY + 'config = "Absent.cfg"\n', {}, "Missing configuration Absent.cfg"),
+])
+def test_a_changed_or_missing_model_needs_review(tmp_path, inventory, files, gap):
+    base = commit(tmp_path, {
+        "pytest-tlaplus.toml": inventory, "Approval.tla": MODEL.read_text(),
+        "service.py": "", "test_flow.py": SOURCE,
+    })
+    head = commit(tmp_path, {"service.py": "item.decision = user", **files})
+    report = assess(tmp_path, base, head, evidence())
+    assert report["decision"] == "review" and gap in report["gaps"]
+
+
+def test_a_changed_import_needs_review(tmp_path):
+    rules = "---- MODULE Rules ----\n====\n"
+    base = commit(tmp_path, {
+        "pytest-tlaplus.toml": INVENTORY, "Approval.tla": MODEL.read_text(),
+        "Rules.tla": rules, "service.py": "", "test_flow.py": SOURCE,
+    })
+    head = commit(tmp_path, {"Rules.tla": rules + "\n"})
+    records = evidence()
+    records[NODE]["dependencies"] = {"Rules.tla": sha256((rules + "\n").encode()).hexdigest()}
+    assert assess(tmp_path, base, head, records)["gaps"] == ["Review changed dependency Rules.tla"]
+
+
+def test_a_project_that_never_declared_a_contract_needs_review(tmp_path):
+    base = commit(tmp_path, {"service.py": ""})
+    head = commit(tmp_path, {"service.py": "item.decision = user"})
+    assert assess(tmp_path, base, head, {})["gaps"] == ["Missing contract inventory"]

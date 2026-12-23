@@ -1,8 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
-from pytest_tlaplus import TraceMismatch
+from pytest_tlaplus import Contract, TraceMismatch
 from pytest_tlaplus.coverage import explore
 from pytest_tlaplus.replay import Case, SchedulingError, replay, schedules
 from tests.test_coverage import DELIVERY
@@ -76,3 +77,21 @@ def test_different_failure_at_same_index_is_not_a_duplicate():
 
     with pytest.raises(TraceMismatch):
         exposes_duplicate(Case.load(CORPUS), Missing)
+
+
+@pytest.mark.parametrize("data", [
+    dict(actions=[], payload=1), dict(actions=["Retry", ""], payload=1), dict(actions=[1], payload=1),
+    dict(actions="Retry", payload=1), dict(actions=["Retry"], payload=[1]),
+])
+def test_a_corrupt_case_cannot_be_replayed(tmp_path, data):
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Expected"):
+        Case.load(path)
+
+
+def test_a_model_that_cannot_step_has_no_schedule(tmp_path):
+    module = tmp_path / "Still.tla"
+    module.write_text("---- MODULE Still ----\nVARIABLE x\nInit == x = 0\nNext == x = 1 /\\ x' = 2\n====\n")
+    with pytest.raises(SchedulingError, match="No executable step"):
+        schedules(explore(Contract(module, ("x",)), steps=1))

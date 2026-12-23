@@ -23,6 +23,16 @@ python -m pytest -q examples/test_approval.py
 python -m pytest -q -W error
 ```
 
+To measure coverage, start it before pytest. `pytest --cov` starts after the plugin
+has loaded and reports a figure that is far too low.
+
+```sh
+python -m pip install 'coverage>=7.10' pytest-xdist
+python -m coverage run -m pytest -q
+python -m coverage combine
+python -m coverage report
+```
+
 The [example guide](examples/README.md) explains the framework fixtures.
 For a checker failure, start with the [verdict guide](docs/runtime.md).
 See the [implementation plan](docs/implementation-plan.md) for design context.

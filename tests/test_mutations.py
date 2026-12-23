@@ -1,4 +1,5 @@
 import subprocess
+from dataclasses import replace
 
 import pytest
 
@@ -67,3 +68,24 @@ def test_incomplete_mutant_result(monkeypatch, mutant, extra):
     monkeypatch.setattr(subprocess, "run", broken)
     with pytest.raises(ToolError):
         audit(mutant)
+
+
+def test_an_audit_needs_faults_one_invariant_and_a_healthy_copy(mutant, tmp_path):
+    with pytest.raises(ValueError, match="scenario with faults"):
+        audit_mutations(replace(approval, invariants=()), "approve", "DecisionRecorded", mutant, run)
+    with pytest.raises(ValueError, match="same module"):
+        audit(mutant.rename(tmp_path / "Other.tla"))
+
+
+def test_an_unhealthy_model_cannot_judge_its_mutants(tmp_path, mutant):
+    # A second approver skips the decision, which the recorded control never does.
+    flawed = tmp_path / "flawed" / "Approval.tla"
+    flawed.parent.mkdir()
+    source = approval.module.read_text().replace("Next == Approve", """Skip == /\\ status = "pending"
+        /\\ status' = "approved"
+        /\\ UNCHANGED decided
+
+Next == Approve \\/ Skip""")
+    flawed.write_text(source)
+    with pytest.raises(ObligationError, match="Healthy model violates DecisionRecorded"):
+        audit_mutations(replace(approval, module=flawed), "approve", "DecisionRecorded", mutant, run)
