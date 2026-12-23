@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._projection import Projection, validate_identifiers
-from .contract import Contract
+from .contract import Contract, validate_timeout
 
 FILENAME = "pytest-tlaplus.toml"
 
@@ -57,6 +57,8 @@ class Model:
     module: Path
     config: Path
     trace: dict | None
+    timeout: float = 30
+    workers: int = 1
 
     @classmethod
     def resolve(cls, path: Path, name: str, models: dict):
@@ -64,19 +66,23 @@ class Model:
             if name not in models or not name:
                 raise ValueError(f"declare [models.{name}] in {path}")
             entry = models[name]
-            _table(entry, {"module", "config", "trace"})
+            _table(entry, {"module", "config", "trace", "timeout", "workers"})
+            timeout = validate_timeout(entry.get("timeout", 30))
+            workers = entry.get("workers", 1)
+            if type(workers) is not int or not 1 <= workers <= 2**31 - 1:
+                raise ValueError("workers must be a positive 32-bit integer")
             module = _file(path.parent, entry.get("module"), ".tla")
             validate_identifiers(module.stem)
             config = (_file(path.parent, entry["config"], ".cfg") if "config" in entry
                       else sibling_config(module))
-            return cls(name, module, config, entry.get("trace"))
+            return cls(name, module, config, entry.get("trace"), timeout, workers)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from exc
 
     def contract(self) -> Contract:
         try:
             trace = self.trace if self.trace is not None else {}
-            _table(trace, {"fields", "invariants"})
+            _table(trace, {"fields", "invariants", "actions"})
             fields = trace.get("fields")
             if not isinstance(fields, list) or not fields:
                 raise ValueError("set fields to a nonempty list of observed names")
@@ -85,6 +91,7 @@ class Model:
             if not isinstance(invariants, list):
                 raise ValueError("invariants must be a list of names")
             validate_identifiers(*invariants)
-            return Contract(self.module, tuple(fields), tuple(invariants), config=self.config)
+            return Contract(self.module, tuple(fields), tuple(invariants), config=self.config,
+                            actions=trace.get("actions", {}), timeout=self.timeout)
         except ValueError as exc:
             raise ValueError(f"models.{self.name}.trace: {exc}") from exc

@@ -1,0 +1,253 @@
+"""Extract complete finite state graphs annotated by TLC."""
+
+import json
+import re
+import subprocess
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
+
+from . import _tlc
+from ._config import TraceConfig
+from ._projection import Projection, Scalar
+from ._tlc import Search, ToolError
+
+
+@dataclass(frozen=True)
+class Node:
+    values: dict[str, Scalar | dict[str, str]]
+    row: dict[str, Scalar]
+    failed: frozenset[str]
+
+
+@dataclass(frozen=True)
+class Graph:
+    nodes: dict[str, Node]
+    initial: frozenset[str]
+    edges: dict[str, tuple[tuple[str, str], ...]]
+    dependencies: dict[str, str]
+
+
+def _declarations(xml: str, name: str) -> tuple[str, ...]:
+    """SANY includes inherited declarations in the root module's symbol table."""
+    root = ElementTree.fromstring(xml)
+    if root.tag != "modules" or [n.text for n in root.findall("RootModule")] != [name]:
+        raise ValueError("unexpected root module")
+    context, = root.findall("context")
+    entries = {}
+    for entry in context.findall("entry"):
+        uid, node = entry
+        if uid.tag != "UID" or not uid.text or not uid.text.isdecimal() or uid.text in entries:
+            raise ValueError("invalid symbol table")
+        entries[uid.text] = node
+    module, = (n for n in entries.values()
+               if n.tag == "ModuleNode" and n.findtext("uniquename") == name)
+    seen, names = set(), []
+    for ref in module.findall("OpDeclNodeRef"):
+        uid, = ref.findall("UID")
+        decl = entries.get(uid.text)
+        if uid.text in seen or decl is None or decl.tag != "OpDeclNode":
+            raise ValueError("unresolved or duplicate declaration")
+        seen.add(uid.text)
+        kind, = decl.findall("kind")
+        identifier, = decl.findall("uniquename")
+        if not identifier.text or kind.text not in ("2", "3"):
+            raise ValueError("invalid declaration")
+        if kind.text == "3":
+            if not re.fullmatch(r"[A-Za-z0-9_]+", identifier.text):
+                raise ValueError("invalid state variable")
+            names.append(identifier.text)
+    if not names or len(names) != len(set(names)):
+        raise ValueError("expected distinct state variables")
+    return tuple(sorted(names))
+
+
+def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
+    with TemporaryDirectory(prefix="pytest-tlaplus-sany-") as directory:
+        command = [
+            "java", f"-Djava.io.tmpdir={directory}", "-cp", _tlc._jar(),
+            "tla2sany.xml.XMLExporter", "-o", "-I", str(module.absolute().parent), module.name,
+        ]
+        with _tlc._java_errors("SANY variable discovery", timeout):
+            result = subprocess.run(command, cwd=directory, capture_output=True,
+                                    text=True, timeout=timeout)
+    if result.returncode:
+        raise ToolError(f"SANY variable discovery failed (exit {result.returncode})\n"
+                        f"{result.stderr or ''}{result.stdout}")
+    try:
+        return _declarations(result.stdout, module.stem)
+    except (ValueError, ElementTree.ParseError) as exc:
+        raise ToolError(f"Invalid SANY variable metadata: {exc}\n{result.stderr or ''}") from exc
+
+
+def view_source(
+    module: Path, settings: TraceConfig, variables: tuple[str, ...], fields: tuple[str, ...],
+    rules: tuple[str, ...],
+) -> str:
+    # TLC uses VIEW for fingerprinting. Omitting any variable could merge states.
+    expressions = ", ".join((*variables, *fields, *rules))
+    return f"""---- MODULE PytestTrace ----
+EXTENDS {module.stem}
+PTview == <<{expressions}>>
+====
+"""
+
+
+_TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|<<|>>|[][{}(),"]')
+_CLOSE = {"<<": ">>", "[": "]", "(": ")", "{": "}"}
+
+
+def _components(text: str) -> list[str]:
+    """Split only at commas of the outer tuple, skipping quoted and nested values."""
+    if not text.startswith("<<") or not text.endswith(">>"):
+        raise ValueError("expected a VIEW tuple")
+    contents = text[2:-2]
+    parts, stack = [], []
+    start = 0
+    for token in _TOKENS.finditer(contents):
+        item = token[0]
+        if item == ",":
+            if not stack:
+                parts.append(contents[start:token.start()].strip())
+                start = token.end()
+        elif item in _CLOSE:
+            stack.append(_CLOSE[item])
+        elif item == '"' or (not item.startswith('"') and (not stack or stack.pop() != item)):
+            raise ValueError("unbalanced VIEW value")
+    parts.append(contents[start:].strip())
+    if stack or not all(parts):
+        raise ValueError("incomplete VIEW tuple")
+    return parts
+
+
+def _value(text: str) -> Scalar | dict[str, str]:
+    if text in ("TRUE", "FALSE"):
+        return text == "TRUE"
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if text.startswith('"'):
+        return json.loads(text)
+    return {"tla": text}
+
+
+def _node(
+    label: str, names: tuple[str, ...], projection: Projection, rules: tuple[str, ...],
+) -> Node:
+    parts = _components(json.loads(label))
+    first = len(names)
+    last = first + len(projection.fields)
+    if len(parts) != last + len(rules):
+        raise ValueError("wrong VIEW arity")
+    values = {name: _value(text) for name, text in zip(names, parts)}
+    row = {}
+    for field, text in zip(projection.fields, parts[first:last]):
+        value = _value(text)
+        if isinstance(value, dict):
+            raise ValueError(f"expected a scalar projection for {field}")
+        if field in values and (type(values[field]) is not type(value) or values[field] != value):
+            raise ValueError(f"contradictory projection for {field}")
+        row[field] = value
+    projection.state(row)
+    truth = parts[last:]
+    if not all(v in ("TRUE", "FALSE") for v in truth):
+        raise ValueError("expected Boolean rule results")
+    failed = frozenset(rule for rule, value in zip(rules, truth) if value == "FALSE")
+    return Node(values, row, failed)
+
+
+def _reachable(graph: Graph, excluded: set[str]) -> tuple[set[str], int]:
+    frontier = set(graph.initial) - excluded
+    seen, depth = set(), 0
+    while frontier:
+        depth += 1
+        seen.update(frontier)
+        frontier = {
+            target for source in frontier for _, target in graph.edges.get(source, ())
+            if target not in seen and target not in excluded
+        }
+    return seen, depth
+
+
+def _decode(
+    search: Search, lines: list[str], names: tuple[str, ...], projection: Projection,
+    rules: tuple[str, ...],
+) -> Graph:
+    if not search.initial or lines[:1] != ["strict digraph DiskGraph {"] or lines[-2:] != ["}", "}"]:
+        raise ToolError("Incomplete TLC graph or no initial states")
+    nodes, initial = {}, set()
+    edges = defaultdict(list)
+    for line in lines:
+        node = re.fullmatch(r'(-?\d+) \[label=(".*")(,style = filled)?\];?', line)
+        edge = re.fullmatch(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];', line)
+        if node:
+            key, label, start = node.groups()
+            if key in nodes:
+                raise ToolError("Duplicate TLC graph node")
+            try:
+                nodes[key] = _node(label, names, projection, rules)
+            except ValueError as exc:
+                raise ToolError(f"Invalid TLC graph node: {exc}") from exc
+            if start:
+                initial.add(key)
+        elif edge:
+            source, target, action = edge.groups()
+            edges[source].append((action, target))
+        elif "->" in line or "[label=" in line:
+            raise ToolError("Unsupported TLC graph entry")
+    generated = search.generated_initial + sum(map(len, edges.values()))
+    if (len(initial), generated, len(nodes)) != (search.initial, search.generated, search.distinct):
+        raise ToolError("Incomplete TLC graph or missing action labels")
+    if edges.keys() - nodes.keys() or any(t not in nodes for group in edges.values() for _, t in group):
+        raise ToolError("Unknown TLC graph endpoint")
+    graph = Graph(nodes, frozenset(initial), {
+        k: tuple(dict.fromkeys(group)) for k, group in edges.items()
+    }, search.dependencies)
+    reachable, depth = _reachable(graph, set())
+    if reachable != nodes.keys() or depth != search.depth:
+        raise ToolError("Inconsistent TLC graph reachability or depth")
+    return graph
+
+
+def load(
+    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+    *, timeout: float = 30,
+) -> Graph:
+    if module.suffix != ".tla" or not module.is_file():
+        raise ToolError(f"Cannot find TLA+ module {module}")
+    projection = Projection(fields)
+    revisions = _tlc._snapshot(module)
+    names = variables(module, timeout=timeout)
+    with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
+        work = Path(directory)
+        try:
+            (work / "PytestTrace.tla").write_text(view_source(module, settings, names, fields, rules))
+            (work / "PytestTrace.cfg").write_text(
+                f"INIT {settings.init}\nNEXT {settings.next}\nVIEW PTview\n{settings.constants}"
+            )
+            search = _tlc._run(module, work, "PytestTrace", None,
+                               "-view", "-dump", "dot,actionlabels", "graph.dot",
+                               timeout=timeout, revisions=revisions)
+            lines = (work / "graph.dot").read_text().splitlines()
+        except (OSError, UnicodeError) as exc:
+            raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
+    return _decode(search, lines, names, projection, rules)
+
+
+def permitted(graph: Graph, required: frozenset[str]) -> Graph:
+    """Retain only states reachable without crossing a rejected state."""
+    excluded = {k for k, node in graph.nodes.items() if node.failed & required}
+    if not excluded:
+        return graph
+    initial = graph.initial - excluded
+    if not initial:
+        failed = {rule for k in graph.initial for rule in graph.nodes[k].failed & required}
+        raise ToolError(f"No initial state satisfies {', '.join(sorted(failed))}")
+    reachable, _ = _reachable(graph, excluded)
+    nodes = {k: node for k, node in graph.nodes.items() if k in reachable}
+    edges = {
+        k: tuple(edge for edge in group if edge[1] in reachable)
+        for k, group in graph.edges.items() if k in reachable
+    }
+    return Graph(nodes, initial, edges, graph.dependencies)

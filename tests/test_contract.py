@@ -39,7 +39,8 @@ VARIABLES bit, step, visible
 Init == /\ bit \in {0, 1}
         /\ step = 0
         /\ visible = bit
-Next == /\ step' = step + 1
+Next == /\ step < 2
+        /\ step' = step + 1
         /\ UNCHANGED bit
         /\ visible' = IF step = 0 THEN 2 ELSE bit
 ===============================================

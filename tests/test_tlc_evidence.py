@@ -23,6 +23,8 @@ def damage_output(monkeypatch, change, *, mutant_only=False):
 
     def damaged(command, **kwargs):
         result = run(command, **kwargs)
+        if "tlc2.TLC" not in command:
+            return result
         if mutant_only and (command[-1] != "Approval" or result.returncode != 12):
             return result
         changed = change(result.stdout)
@@ -64,24 +66,24 @@ def test_bad_transcript_never_earns_credit(monkeypatch, tmp_path, mode, change):
             audit_mutations(approval, "approve", "DecisionRecorded", mutant, observations)
 
 
-def test_last_index_alone_is_not_a_witness(monkeypatch):
-    damage_output(monkeypatch, lambda text: text.replace("PTindex = 1", "PTindex = 2"))
-    with pytest.raises(ToolError):
-        approval.check(observations(), scenario="approve")
-
-
-@pytest.mark.parametrize("damage", ["missing footer", "dangling source", "dangling target"])
+@pytest.mark.parametrize("damage", [
+    "missing footer", "dangling source", "dangling target", "missing view",
+])
 def test_graph_must_be_complete_even_with_all_nodes(monkeypatch, damage):
     run = subprocess.run
 
     def corrupt_graph(command, **kwargs):
         result = run(command, **kwargs)
+        if "graph.dot" not in command:
+            return result
         graph = Path(kwargs["cwd"]) / "graph.dot"
         original = graph.read_text()
         if damage == "missing footer":
             changed = original.rstrip().removesuffix("}")
         elif damage == "dangling source":
             changed = re.sub(r"(?m)^-?\d+(?= -> )", "999", original, count=1)
+        elif damage == "missing view":
+            changed = re.sub(r'(?<=label=")<<.*?>>', "<<>>", original, count=1)
         else:
             changed = re.sub(r"(?<= -> )-?\d+", "999", original, count=1)
         assert changed != original
@@ -90,7 +92,10 @@ def test_graph_must_be_complete_even_with_all_nodes(monkeypatch, damage):
 
     monkeypatch.setattr(subprocess, "run", corrupt_graph)
     with pytest.raises(ToolError):
-        explore(DELIVERY, steps=2)
+        if damage == "missing view":
+            approval.check(observations(), scenario="approve")
+        else:
+            explore(DELIVERY, steps=2)
 
 
 @pytest.mark.parametrize("change", [
@@ -148,7 +153,7 @@ def test_depth_one_with_a_successor_cannot_discharge_a_fault(monkeypatch):
         )),),
     )
     start = dict(callbackDone=False, retryDone=False, writes=0)
-    damage_output(monkeypatch, lambda output: output.replace("graph search is 2.", "graph search is 1."))
+    damage_output(monkeypatch, lambda output: output.replace("graph search is 3.", "graph search is 1."))
     with pytest.raises(ToolError):
         delivery.check(
             [start, dict(start, callbackDone=True, writes=1), start], scenario="retry", fault="lost"

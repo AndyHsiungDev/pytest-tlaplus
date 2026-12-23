@@ -147,8 +147,10 @@ def test_missing_parsing_record_is_not_an_empty_dependency_set(tmp_path, monkeyp
     (tmp_path / "Approval.tla").write_bytes((EXAMPLES / "Approval.tla").read_bytes())
     run = subprocess.run
 
-    def incomplete(*args, **kwargs):
-        result = run(*args, **kwargs)
+    def incomplete(command, **kwargs):
+        result = run(command, **kwargs)
+        if "tlc2.TLC" not in command:
+            return result
         output = re.sub(rf"(?m)^Parsing file .*/{removed}\.tla\n", "", result.stdout)
         assert output != result.stdout
         result.stdout = output

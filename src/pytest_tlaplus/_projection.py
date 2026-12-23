@@ -14,7 +14,7 @@ def _literal(value: Scalar) -> str:
         return str(int(value))
     if isinstance(value, str) and value.isascii() and value.isprintable():
         return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
-    raise ValueError(f"Unsupported TLA+ scalar: {value!r}")
+    raise ValueError(f"Unsupported TLA+ scalar: {type(value).__name__}")
 
 
 def validate_identifiers(*names: str) -> None:
@@ -47,10 +47,3 @@ class Projection:
                 raise ValueError(f"Observation {index} requires exactly these fields: {self.fields}")
             keys.append(self.state(row))
         return tuple(keys)
-
-    def samples(self, rows: Trace) -> list[str]:
-        samples = []
-        for values in self.trace(rows):
-            assignments = ", ".join(f"{k} |-> {v}" for k, v in zip(self.fields, values))
-            samples.append(f"[{assignments}]")
-        return samples

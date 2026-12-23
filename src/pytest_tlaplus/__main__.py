@@ -91,20 +91,34 @@ def _environment(work):
     return None
 
 
+def _parse_error(output: str, filename: str) -> str:
+    module = re.search(r"(?im)^\s*In module\s+(\w+)", output)
+    if module:
+        filename = module[1] + ".tla"
+    if filename == "PytestTrace.tla":
+        filename += " (generated trace wrapper)"
+    useful = ("***Parse Error", "Was expecting", "Encountered", "Cannot find",
+              "Unknown operator", "Could not find", "Lexical error")
+    details = [line.strip() for line in output.splitlines() if any(k in line for k in useful)]
+    return "\n".join([filename, *details, "Check operator names, module syntax and sibling imports."])
+
+
 def _parse(jar, module, contract=None):
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         work = Path(directory)
         target = module
         if contract:
             target = work / "PytestTrace.tla"
-            target.write_text(contract._wrapper(["TRUE", "TRUE"]))
+            from ._graph import view_source
+            view = view_source(module, contract._settings, (), contract.fields, contract.invariants)
+            target.write_text(view.rsplit("====", 1)[0] +
+                              f"PTinit == {contract._settings.init}\n"
+                              f"PTnext == {contract._settings.next}\n====\n")
         output = _java(work, f"-DTLA-Library={module.parent}", "-cp", str(jar),
                        "tla2sany.SANY", target.name, statuses=(0, 255))
     if (f"Semantic processing of module {target.stem}" not in output
             or "*** Errors:" in output or "*** Abort" in output):
-        details = [line.strip() for line in output.splitlines()
-                   if "Cannot find" in line or "Unknown operator" in line or "Could not find" in line]
-        raise ValueError("Check operator names, module syntax and sibling imports. " + " ".join(details))
+        raise ValueError(_parse_error(output, target.name))
 
 
 def _doctor(path):

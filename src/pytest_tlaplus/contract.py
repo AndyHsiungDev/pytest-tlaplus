@@ -1,15 +1,26 @@
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
+from inspect import iscoroutinefunction
 from pathlib import Path
 
+from . import _labels
 from ._config import TraceConfig, read_config
+from ._labels import ActionMap, Labels
+from ._matching import Match, avoiding, match, rejection_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
-from ._tlc import ToolError, first_mismatch
+from ._tlc import ToolError as ToolError
+
+
+def validate_timeout(value: float) -> float:
+    # poll() uses a signed integer number of milliseconds on some platforms.
+    if type(value) not in (int, float) or not 0 < value <= (2**31 - 1) / 1000:
+        raise ValueError("timeout must be a positive finite number of seconds up to 2147483.647")
+    return value
 
 
 class ObligationError(AssertionError):
-    pass
+    result: Match | None = None
 
 
 class SurvivedFault(ObligationError):
@@ -19,7 +30,7 @@ class SurvivedFault(ObligationError):
 @dataclass(frozen=True)
 class Fault:
     name: str
-    observation: int
+    observation: int | Callable[[Mapping[str, Scalar]], bool]
     evidence: Callable[[Trace], bool]
     layer: str = "implementation"
 
@@ -28,8 +39,16 @@ class Fault:
             raise ValueError("Expected a nonempty fault name other than 'control'")
         if self.layer not in ("implementation", "observer"):
             raise ValueError("Unknown mutation layer")
-        if type(self.observation) is not int or self.observation < 1:
-            raise ValueError("Expected a positive observation number")
+        target = self.observation
+        if type(target) is int and target > 0:
+            return
+        if not callable(target) or iscoroutinefunction(target) or iscoroutinefunction(target.__call__):
+            raise ValueError("Expected a positive observation number or synchronous predicate")
+
+    def matches(self, index: int, rows: Trace) -> bool:
+        if callable(self.observation):
+            return _evaluate(self.name, self.observation, rows[index - 1])
+        return self.observation == index
 
 
 @dataclass(frozen=True)
@@ -37,23 +56,33 @@ class Scenario:
     name: str
     activated: Callable[[Trace], bool]
     faults: tuple[Fault, ...] = ()
+    violates: str | None = None
 
     def __post_init__(self):
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("Expected a nonempty scenario name")
         if len({fault.name for fault in self.faults}) != len(self.faults):
             raise ValueError(f"Duplicate fault name in scenario {self.name!r}")
+        if self.violates is not None:
+            validate_identifiers(self.violates)
+            if self.faults:
+                raise ValueError("Cannot combine violates with faults")
 
 
 class TraceMismatch(AssertionError):
-    def __init__(self, message: str, *, observation: int | None = None):
+    result: Match | None = None
+
+    def __init__(self, message: str, *, observation: int | None = None, details: dict | None = None):
         super().__init__(message)
         self.observation = observation
+        self.details = details
 
 
-def _evaluate(name: str, predicate: Callable[[Trace], bool], rows: Trace) -> bool:
-    result = predicate(rows)
+def _evaluate(name, predicate, value) -> bool:
+    result = predicate(value)
     if not isinstance(result, bool):
+        if hasattr(result, "close") and hasattr(result, "__await__"):
+            result.close()
         raise ValueError(f"Predicate for {name!r} must return a bool")
     return result
 
@@ -65,15 +94,19 @@ class Contract:
     invariants: tuple[str, ...] = ()
     scenarios: tuple[Scenario, ...] = ()
     config: Path | None = None
+    actions: ActionMap = field(default_factory=dict, kw_only=True, hash=False)
+    timeout: float = field(default=30, kw_only=True)
     _settings: TraceConfig = field(init=False, repr=False, default=TraceConfig())
 
     def __post_init__(self):
+        validate_timeout(self.timeout)
+        object.__setattr__(self, "actions", _labels.normalize(self.actions))
         if self.config is not None:
             settings = read_config(self.config)
             object.__setattr__(self, "_settings", settings)
             rules = tuple(dict.fromkeys((*self.invariants, *settings.invariants)))
             object.__setattr__(self, "invariants", rules)
-        reserved = {"PTindex", "PTsamples", "PTmatches", "PTinit", "PTnext", "PTincomplete"}
+        reserved = {"PTview", "PTindex", "PTsamples", "PTmatches", "PTinit", "PTnext", "PTincomplete"}
         for name in (*self.fields, *self.invariants, self._settings.init, self._settings.next):
             if isinstance(name, str) and name in reserved:
                 raise ValueError(f"{name} is reserved by the trace checker")
@@ -89,13 +122,15 @@ class Contract:
         raise ValueError(f"Expected a declared scenario for {self.module.stem}, got {name!r}")
 
     def check(
-        self, observations: Trace, *, scenario: str | None = None, fault: str | None = None
+        self, observations: Trace, *, scenario: str | None = None, fault: str | None = None,
+        labels: Labels | None = None,
     ) -> None:
-        self._verify(observations, scenario=scenario, fault=fault)
+        self._verify(observations, scenario=scenario, fault=fault, labels=labels)
 
     def _verify(
-        self, observations: Trace, *, scenario: str | None = None, fault: str | None = None
-    ) -> dict[str, str]:
+        self, observations: Trace, *, scenario: str | None = None, fault: str | None = None,
+        labels: Labels | None = None,
+    ) -> Match:
         required = self.scenario(scenario)
         challenge = None
         if fault is not None:
@@ -104,32 +139,52 @@ class Contract:
             if challenge is None:
                 raise ValueError(f"Unknown fault {fault!r} for scenario {scenario!r}")
 
-        index, dependencies = self._check_trace(observations)
-        if index is not None:
+        result = self._match(observations, labels=labels, monitor=required.violates if required else None)
+        try:
+            self._obligation(result, observations, required, challenge)
+        except (TraceMismatch, ObligationError, ValueError) as exc:
+            exc.result = result
+            raise
+        return result
+
+    def _obligation(self, result: Match, rows: Trace, required: Scenario | None, challenge: Fault | None):
+        if details := result.rejection:
+            index = details["observation"]
             mismatch = TraceMismatch(
-                f"{self.module.stem}: no matching TLA+ path at observation {index}",
-                observation=index,
+                f"{self.module.stem}: no matching TLA+ path at observation {index}" + rejection_text(details),
+                observation=index, details=details,
             )
             if not challenge:
                 raise mismatch
-            if index != challenge.observation:
+            if not challenge.matches(index, rows):
+                expected = challenge.observation
+                if callable(expected):
+                    reason = f"observation predicate rejected row {index}"
+                else:
+                    row = rows[expected - 1] if expected <= len(rows) else "<absent>"
+                    reason = f"expected rejection at observation {expected}, got {index}. Expected row {row}"
                 raise ObligationError(
-                    f"Fault {fault!r} expected rejection at observation "
-                    f"{challenge.observation}, got {index}"
+                    f"Fault {challenge.name!r} {reason}. Actual row {rows[index - 1]}"
                 ) from mismatch
-            if not _evaluate(challenge.name, challenge.evidence, observations):
-                raise ObligationError(f"No evidence for fault {fault!r}") from mismatch
-            return dependencies
-
+            if not _evaluate(challenge.name, challenge.evidence, rows):
+                raise ObligationError(f"No evidence for fault {challenge.name!r}") from mismatch
+            result.kind = "fault"
+            return
         if challenge:
-            raise SurvivedFault(f"Fault {fault!r} survived trace validation")
+            raise SurvivedFault(f"Fault {challenge.name!r} survived trace validation")
         if required:
-            if not _evaluate(required.name, required.activated, observations):
+            if not _evaluate(required.name, required.activated, rows):
                 raise ObligationError(f"Scenario {required.name!r} was not activated")
+            if required.violates:
+                result.counterexample = avoiding(result, rule=required.violates)
+                if result.counterexample is not None:
+                    raise ObligationError(
+                        f"Scenario {required.name!r} admits a path satisfying {required.violates} throughout"
+                    )
+                result.kind = "known_violation"
             for item in required.faults:
-                if _evaluate(item.name, item.evidence, observations):
+                if _evaluate(item.name, item.evidence, rows):
                     raise ObligationError(f"Control already shows fault {item.name!r}")
-        return dependencies
 
     def _projection(self) -> Projection:
         if self.module.suffix != ".tla" or not self.module.is_file():
@@ -137,11 +192,31 @@ class Contract:
         validate_identifiers(self.module.stem, *self.invariants)
         return Projection(self.fields)
 
-    def _check_trace(self, observations: Trace) -> tuple[int | None, dict[str, str]]:
-        samples = self._projection().samples(observations)
+    def _graph(self, monitor: str | None = None):
+        from ._graph import load
+
+        rules = self.invariants
+        if monitor and monitor not in rules:
+            rules = (*rules, monitor)
         self._check_config()
-        result = first_mismatch(self.module, self._wrapper(samples), len(samples), self._settings.constants)
+        graph = load(self.module, self._settings, self.fields, rules, timeout=self.timeout)
         self._check_config()
+        known = {action for edges in graph.edges.values() for action, _ in edges}
+        for label, names in self.actions.items():
+            if unknown := set(names) - known:
+                raise ValueError(f"Unknown model actions for label {label!r}: {sorted(unknown)}")
+        return graph
+
+    def _match(self, observations: Trace, *, labels: Labels | None, monitor: str | None) -> Match:
+        projection = self._projection()
+        projection.trace(observations)
+        allowed = _labels.resolve(self.actions, labels, len(observations))
+        graph = self._graph(monitor)
+        required = frozenset(name for name in self.invariants if name != monitor)
+        result = match(graph, projection, observations, required, allowed=allowed)
+        result.violates = monitor
+        if result.rejection and labels:
+            result.rejection["label"] = labels[result.rejection["observation"] - 1]
         return result
 
     def _check_config(self):
@@ -153,21 +228,3 @@ class Contract:
             raise ToolError(f"Cannot read TLC configuration {self.config}: {exc}") from exc
         if digest != self._settings.digest:
             raise ToolError(f"TLC configuration changed. Reload the contract for {self.config}")
-
-    def _wrapper(self, samples: list[str]) -> str:
-        match = " /\\ ".join(f"{key} = PTsamples[PTindex].{key}" for key in self.fields)
-        for invariant in self.invariants:
-            match += f" /\\ ({invariant})"
-        return f"""---------------- MODULE PytestTrace ----------------
-EXTENDS {self.module.stem}, Integers
-VARIABLE PTindex
-PTsamples == <<{", ".join(samples)}>>
-PTmatches == {match}
-PTinit == {self._settings.init} /\\ PTindex = 1 /\\ PTmatches
-PTnext == /\\ PTindex < {len(samples)}
-          /\\ {self._settings.next}
-          /\\ PTindex' = PTindex + 1
-          /\\ PTmatches'
-PTincomplete == PTindex < {len(samples)}
-======================================================
-"""

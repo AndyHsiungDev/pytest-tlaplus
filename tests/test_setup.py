@@ -81,3 +81,25 @@ def test_doctor_checks_operator_references(project):
     cfg.write_text(cfg.read_text().replace("NEXT Next", "NEXT MissingStep"))
     output = cli(project, "doctor", ok=False)
     assert "MissingStep" in output and "trace ready" not in output
+
+
+def test_parser_location():
+    from pytest_tlaplus.__main__ import _parse_error
+    text = '***Parse Error***\nEncountered "=" at line 2, column 11\nIn module OrderStates'
+    message = _parse_error(text, "Order.tla")
+    assert "OrderStates.tla" in message
+    assert "line 2, column 11" in message
+
+
+def test_doctor_names_broken_sibling_and_continues(project):
+    sibling = project / "specs/OrderStates.tla"
+    sibling.write_text(sibling.read_text().replace("Paid ==", "Paid == ="))
+    (project / "specs/Good.tla").write_text("---- MODULE Good ----\nValue == TRUE\n====\n")
+    (project / "specs/Good.cfg").write_text("")
+    with (project / "pytest-tlaplus.toml").open("a") as stream:
+        stream.write('\n[models.good]\nmodule = "specs/Good.tla"\n')
+    output = cli(project, "doctor", ok=False)
+    assert "OrderStates.tla" in output and "line 2, column 11" in output
+    assert "***Parse Error***" in output and "Encountered" in output
+    assert "good standalone ready" in output
+    assert "Residual stack" not in output and "java.io.tmpdir" not in output
