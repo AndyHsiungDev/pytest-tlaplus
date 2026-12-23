@@ -16,12 +16,12 @@ nav:
       - Regression workflow: regression.md
       - Bounded search: bounded-search.md
   - Project:
-      - Roadmap: roadmap.md
-      - Existing project adoption plan: adoption-plan.md
-      - Implementation plan: implementation-plan.md
+      - Release acceptance tests: roadmap.md
 
 exclude_docs: |
   /requirements.txt
+  /adoption-plan.md
+  /implementation-plan.md
   /superpowers/
 
 validation:

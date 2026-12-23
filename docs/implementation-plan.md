@@ -409,6 +409,6 @@ commands and exit results.
   exit passed 246 tests.
 
 The seven original phases and these extensions are complete for the
-documented profiles. The [roadmap](roadmap.md) also describes how to
-adopt these checks in another application. Each application supplies its
+documented profiles. The [existing-project guide](existing-project.md) describes
+how to adopt these checks in another application. Each application supplies its
 own models, writers and persistence boundaries.
