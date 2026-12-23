@@ -335,5 +335,7 @@ uses its original subprocess path.
 The batch approach pays for the entire reachable graph and bounded paths.
 It can be unsuitable for a large graph or many hidden choices. A capped
 inventory cannot verify checkpoints. Rebuild it after a model change.
-The measured speedup applies to this finite corpus. Ordinary pytest checks
-still use a fresh JVM and an isolated workspace per trace.
+The table records an earlier implementation. The current checker builds a
+complete graph per isolated trace. The batch run shares a graph across the
+corpus. Both include SANY variable discovery in end-to-end time. The TLC
+process measurements exclude the separate SANY JVM.

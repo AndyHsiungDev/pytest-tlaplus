@@ -93,15 +93,48 @@ observed consequence was detected. Distinct causes can yield identical traces.
 
 Only a `TraceMismatch` raised during the internal TLC check can discharge a
 fault. An application assertion, setup error, malformed observation, missing
-jar or timeout cannot. A rejection point does not establish which TLA+ rule
-caused the mismatch. A control and its challenges run independently, so never
+jar or timeout cannot. An invariant rejection names the rules that excluded the candidates.
+The application cause still requires investigation. A control and its challenges run independently, so never
 depend on their execution order.
+
+## Variable-length faults and known violations
+
+If retries move a defect to a different position, use a synchronous predicate
+for `observation`. It must return a boolean for the **first rejected row**.
+The evidence predicate still checks the entire trace. The checker never
+looks ahead for a more convenient rejection.
+
+```python
+drop = Fault("drop_write",
+             observation=lambda row: row["status"] == "approved" and not row["decided"],
+             evidence=lost_decision)
+```
+
+For an existing application gap, use a scenario that requires a violation.
+For the [Gate model](runtime.md#choosing-bounds), the following passes
+only while the application can make a third entry.
+
+```python
+gap = Scenario("third_entry", activated=lambda rows: rows[-1]["visits"] == 3,
+               violates="FewVisits")
+contract = Contract(Path("Gate.tla"), ("visits",), config=Path("Gate.cfg"),
+                    invariants=("FewVisits",), scenarios=(gap,))
+contract.check([{"visits": n} for n in range(4)], scenario="third_entry")
+```
+
+For this case, the checker monitors `FewVisits` even if it is normally
+required. At least one path must match all rows, labels and other rules.
+Every matching path must violate the monitored rule somewhere. The position
+can differ across paths. A healthy path defeats the claim and
+`--tla-explain` can show it. Combining faults and `violates` is invalid.
+A known violation counts only for its own obligation and cannot supply
+healthy coverage, mutation baselines or Git evidence.
 
 ## Selection and reporting
 
 - Use the same contract object across tests for its scenarios. Selecting any
   test bound to it activates all declared scenarios. Mark each test with its
-  scenario name. A scenario with no selected test appears as `MISSING`.
+  scenario name. A scenario with no selected test appears as `NOT SELECTED`.
 - The plugin requires a control and all faults for **each selected test and
   combination of other pytest parameters**. For example, Alice's control
   cannot cover Bob's fault. Equal values in two parameter positions also
@@ -116,9 +149,7 @@ depend on their execution order.
 - The terminal summary names the pytest node for each passing, skipped or
   deselected case in a required group. Check the process exit code
   in CI even if individual selected tests passed. Collection-only runs do not
-  require evidence. Use a single pytest process for scenario contracts. With
-  pytest-xdist, selected scenario tests report an error before their fixtures
-  run, while unrelated tests in the same module still run.
+  require evidence. The controller collects worker results and checks each group once.
 - A contract absent from all selected tests is undiscoverable. The plugin
   cannot detect deletion of its last binding or an entirely filtered-out
   input combination. Run the complete contract suite in CI.
@@ -126,3 +157,27 @@ depend on their execution order.
   one control and `approval.check(rows, scenario="approve", fault="drop_write")`
   evaluates one challenge. Only the pytest plugin groups cases and enforces
   completeness. Ordinary contracts without scenarios retain `check(rows)`.
+
+The summary gives each required case one status after teardown.
+
+| Status | Meaning |
+| --- | --- |
+| PASS | Verified control or detected fault |
+| KNOWN VIOLATION | The named rule fails on every matching path |
+| FAILED | Test, setup, teardown, verification or input pairing failed |
+| SKIPPED | Pytest skip or expected failure, with its reason |
+| NOT SELECTED | Required sibling or scenario outside the selection |
+| MISSING | Unfinished or untrusted execution, including non-strict XPASS |
+
+For local work, `pytest -k control --tla-partial` waives only unselected
+cases. To work without Java or a jar, use `--tla-skip-missing-tools` or set
+`tla_skip_missing_tools = true` in pytest's ini options. This applies at
+verification time. Application assertions, invalid models, corrupt jars
+and timeouts still fail. Hypothesis finishes the application examples before
+the plugin issues a skip. Offline checks and doctor stay strict. In CI,
+`-o tla_skip_missing_tools=false` overrides a local ini default.
+
+Both options default off and can be combined. Waived cases remain in the
+denominator and the report stays incomplete. Neither option waives a
+`--tla-base` gap. Ordinary marked tests without scenarios follow pytest's
+normal skip policy and receive no evidence for a skip.

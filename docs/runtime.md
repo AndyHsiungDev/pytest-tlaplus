@@ -14,19 +14,99 @@ requires rejection at sample 3.
 
 ## How TLC is used
 
-Each check runs a fresh JVM in a temporary directory. A generated module extends
-the supplied model and `Integers`. Its state includes a sample index. It
-constrains `Init` and `Next` with the observations, advances the index by one
-and searches for a state at the last index. Dead ends are allowed.
+Each trace check asks SANY for the model variables, then runs TLC on
+a generated module in an isolated directory. TLC evaluates a view containing
+the complete state, scalar projections and required predicates. The adapter
+checks the exported states, initial choices, action labels, edges and search
+summary before using the graph. An empty initial set, a truncated graph
+or an inconsistent summary gives a `ToolError`.
 
-The generated invariant `PTincomplete` says the last sample has yet to be
-reached. TLC falsifying this specific invariant witnesses a complete match.
-Exhausting the search with the invariant intact means no path matched.
-The plugin requires the expected invariant failure and final sample index
-for a match. For a completed search with no witness it uses the breadth-first
-search depth to identify the first unmatched sample, starting at 1. An empty
-initial state set rejects the first sample. A missing depth or unfamiliar
-verdict raises `ToolError`.
+Start with the initial states. For each later sample, take one outgoing
+edge from a surviving state. Filter by the observed values, any incoming
+action label and then the required predicates. The first empty set identifies
+the rejection. For a match, walk backward to discard prefixes that cannot
+reach the last sample. This keeps earlier hidden choices consistent even
+when paths later merge. A complete history includes the actions taken.
+Two different actions with the same endpoints can explain the same rows.
+
+## Choosing bounds
+
+Every reachable state must be enumerable, even for a two-row trace.
+This is a migration requirement for models with growing counters or queues.
+Bound growth in the model or a TLA+ wrapper. Keep the reset enabled at the
+bound. For example, save the following as `Gate.tla`.
+
+```tla
+---- MODULE Gate ----
+EXTENDS Naturals
+CONSTANT MaxVisits
+VARIABLES visits, banned
+Init == visits = 0 /\ banned = FALSE
+Enter == visits < MaxVisits /\ visits' = visits + 1 /\ banned' \in BOOLEAN
+Reset == banned /\ visits' = 0 /\ UNCHANGED banned
+Next == Enter \/ Reset
+FewVisits == visits < 3
+====
+```
+
+Use this `Gate.cfg`.
+
+```text
+INIT Init
+NEXT Next
+CONSTANT MaxVisits = 3
+```
+
+With a bound of two, the third entry is outside the model. A bound of
+three lets you distinguish an allowed transition that breaks `FewVisits`
+from an impossible step. Larger bounds can add alternatives, remove a
+mismatch or make an apparent violation avoidable. Rerun at larger bounds
+when the distinction matters. Cycles allow arbitrarily long finite traces.
+A resource timeout leaves finiteness unknown.
+
+## Labeling an action
+
+```python
+from pathlib import Path
+from pytest_tlaplus import Contract, Recorder
+
+gate = Contract(Path("Gate.tla"), ("visits",), config=Path("Gate.cfg"),
+                actions={"entered": ("Enter",), "reset": ("Reset",)})
+rows = [{"visits": n} for n in (0, 1, 0)]
+gate.check(rows)
+gate.check(rows, labels=[None, "entered", "reset"])
+```
+
+In a marked test, record the same steps with `tla.observe(visits=0)`,
+`tla.observe("entered", visits=1)` and `tla.observe("reset", visits=0)`.
+The optional first argument is positional only. A keyword called `label`
+is still an observed field. Watches and transaction snapshots are unlabeled.
+Each declared name must occur on a reachable edge. The first row has no
+incoming edge. Substituting `"entered"` for `"reset"` fails at observation
+3. The observed count alone allows the reset. It implies that `banned`
+was true at observation 2, while the shorter trace allows either value.
+
+For parameters or actions that share a TLC name, record the distinction
+in a wrapper variable. Save this as `TaggedGate.tla` next to Gate. Here
+the wrapper binds the constant, so omit `config=`.
+
+```tla
+---- MODULE TaggedGate ----
+VARIABLES visits, banned, at
+G == INSTANCE Gate WITH MaxVisits <- 3
+Init == G!Init /\ at = "start"
+Next == \/ G!Enter /\ at' = "entered"
+        \/ G!Reset /\ at' = "reset"
+====
+```
+
+```python
+tagged = Contract(Path("TaggedGate.tla"), ("visits", "at"))
+tagged.check([dict(visits=0, at="start"), dict(visits=1, at="entered"),
+              dict(visits=0, at="reset")])
+```
+
+## Reading a rejection
 
 A missing field in a supplied snapshot gives a validation error. Losing an
 entire snapshot may be indistinguishable from an illegal jump. In the
@@ -43,8 +123,17 @@ timestamp is available to tell us why the intermediate state is missing.
 | `ValueError` | Invalid or incomplete evidence | Missing fields, unsupported values, fewer than two samples |
 | `ToolError` | No reliable verdict | Java, jar, model syntax, time limit or TLC output |
 
-A mismatch alone cannot identify a specific violated invariant. Required
-predicates filter possible histories, including hidden choices. Use `pytest --tla-model-check` for configured standalone profiles. To check an
+Inspect `TraceMismatch.observation` and `TraceMismatch.details` for the
+one-based location, changed fields, label, predecessor count and legal
+alternatives. A rejection can occur at initialization, on a transition,
+on an action label or on a required invariant. Different candidates may
+fail different predicates. Only a rule that excludes every candidate is
+reported as universally failed. The terminal shows up to five alternatives.
+
+An assertion or exception in the test body keeps its original traceback.
+The additional TLA+ section checks the recorded prefix, even on a failed
+fault challenge. Fewer than two observations give an unavailable diagnosis.
+No failed body earns evidence. Use `pytest --tla-model-check` for configured standalone profiles. To check an
 invariant on **every reachable state** run TLC separately over the unrestricted
 model. For the included example, from the repository root, run
 
@@ -59,7 +148,8 @@ explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
 
-Each trace starts a JVM. Large searches and generated cases can slow a suite.
+Each trace launches SANY and TLC separately. Large graphs require memory
+for all reachable states and transitions. Generated cases repeat this cost.
 A timeout or unexpected TLC output raises `ToolError` and leaves the trace unresolved.
 
 ## Supported input
@@ -82,10 +172,10 @@ A timeout or unexpected TLC output raises `ToolError` and leaves the trace unres
   [Hypothesis example](regression.md#check-generated-examples) has its own
   stream. No implicit stuttering,
   hidden intermediate steps, arbitrary starting states or automatic reordering.
-  The process timeout is 30 seconds. The adapter recognizes TLC 1.7.4 output.
+  The default timeout is 30 seconds per process. Set `Contract(..., timeout=120)`
+  for more time, including coverage and mutation checks. The adapter recognizes TLC 1.7.4 output.
   Trace matching, mutation checks and coverage require a complete run with a
-  consistent search summary. A trace witness must show each observation
-  index in order. A missing completion line, conflicting verdict or
+  consistent search summary. A missing completion line, conflicting verdict or
   incomplete graph raises `ToolError`. Preserve the full TLC output when
   using a custom launcher.
 - A watched method must be patchable on the target. Calls through references
