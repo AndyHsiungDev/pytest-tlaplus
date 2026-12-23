@@ -1,6 +1,6 @@
 ---
 name: pytest-tlaplus
-description: Verify an existing TLA+ model with TLC and connect it to real pytest fixtures. Use for pytest-tlaplus adoption, trace regressions, missing writes, observer challenges and coverage after a writer changes.
+description: Verify an existing TLA+ model with TLC and connect it to real pytest fixtures. Use for trace regressions, missing writes, observer challenges and coverage after a writer changes in a project that already has a model. For a project without one, use onboard-pytest-tlaplus.
 ---
 
 # Verify an existing project

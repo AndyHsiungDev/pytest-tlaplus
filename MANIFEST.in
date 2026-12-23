@@ -6,4 +6,4 @@ global-exclude *_TTrace_* *.py[cod]
 include CONTRIBUTING.md CONTEXT.md tests/__init__.py
 recursive-include docs *.md *.mmd *.png
 prune docs/superpowers
-graft skills/pytest-tlaplus
+graft skills
