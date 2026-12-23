@@ -92,11 +92,19 @@ test that is mapped.
 
 
 ## Agent skill to convert existing TLA+ models into a regression test suite
-Use the
-[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
+Copy the
+[scaffolding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/scaffold-pytest-tlaplus)
 into `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex) in your
-project. In a new session, ask it to find a workflow, write a small model and
-build a first suite of regression tests. To write the model yourself, follow the
+project. In a new session, ask it to scaffold tests from a `.tla` file or a
+directory of them. Its script also works without an agent:
+
+```sh
+python .claude/skills/scaffold-pytest-tlaplus/scripts/scaffold.py specs/ --out verification/formal/tests
+```
+
+It writes a test for each step that a model allows, and for each action in every
+state that forbids it. You or the agent then connect one driver class to the
+application. To write a first model, follow the
 [two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/).
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) ·
