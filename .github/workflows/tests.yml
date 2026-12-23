@@ -31,9 +31,14 @@ jobs:
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
           echo "TLA2TOOLS_JAR=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
-      - name: Install coverage
-        run: python -m pip install pytest-cov pytest-xdist==3.8.0
-      - run: python -m pytest -q --cov=pytest_tlaplus --cov-report=xml
+      - name: Install coverage and the optional plugin that some tests need
+        run: python -m pip install "coverage>=7.10" "pytest-xdist==3.8.0"
+      - run: python -m coverage run -m pytest -q
+      - name: Combine coverage from child processes
+        run: |
+          python -m coverage combine
+          python -m coverage report
+          python -m coverage xml
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:

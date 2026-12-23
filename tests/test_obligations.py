@@ -237,3 +237,26 @@ def test_partial_preserves_empty_selection_and_failure(suite):
     assert suite(FAULT_TEST, "--tla-partial", "-k", "absent").ret == 5
     broken = FAULT_TEST.replace('assert item["status"] == "approved"', 'assert False')
     assert suite(broken, "--tla-partial", "-k", "control").ret == 1
+
+
+@pytest.mark.parametrize(("options", "passed"), [([], 4), (["-k", "unrelated"], 1)])
+def test_xdist_isolates_scenario_tests_from_unrelated_tests(suite, options, passed):
+    pytest.importorskip("xdist")
+    source = FAULT_TEST + """
+
+approval_no_fault = contract(Scenario("approve", activated=approved))
+
+
+@pytest.mark.tla(approval_no_fault, scenario="approve")
+def test_one_visit(tla):
+    tla.observe(status="pending", decided=False)
+    tla.observe(status="approved", decided=True)
+
+
+def test_unrelated():
+    pass
+"""
+    result = suite(source, "-n", "2", *options)
+    result.assert_outcomes(passed=passed)
+    assert result.ret == pytest.ExitCode.OK
+    assert ("TLA+ obligations" in result.stdout.str()) == (passed == 4)

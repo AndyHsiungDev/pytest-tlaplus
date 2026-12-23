@@ -1,8 +1,9 @@
 # Check an existing TLA+ model with pytest
 
 Start with the existing test suite and a trusted model. Without a model, use the
-[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
-or the [quickstart](quickstart.md). Verify the model first.
+[quickstart](quickstart.md). To generate a suite from the model, use the
+[scaffolding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/scaffold-pytest-tlaplus).
+To write the tests yourself, follow this guide. Verify the model first.
 Then observe a real operation through a fixture. The [order project](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order)
 provides a complete SQLite example and runnable negative controls.
 

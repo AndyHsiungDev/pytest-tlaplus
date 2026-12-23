@@ -12,26 +12,23 @@ the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
 ## Why does this project need to exist?
 
-A test asserts on the states it is scoped to check, while correctness is a
-property of every state and transition. A TLA+ model can define those rules,
-but it does not run against Python code. The model can be correct and the
-tests can pass while the application still breaks a rule.
+Correctness is a property of every state and transition. A TLA+ specification model can define rules,
+but it does not run against Python code. The specification can pass TLC model checks and the
+pytest tests can pass independently while the application still breaks a rule.
 
 This project closes that gap by making the rules executable as a model, then
-judging the trace that real code produced. Model checking proves properties of
-a model within its configured bounds, and testing samples points in a program.
-Trace checking connects the two by asking whether the model allows what the
+judging the trace that the code produced. Model checking proves properties of
+a model within its configured bounds and testing samples points in a program.
+Trace checking links both by testing whether the model allows what the
 program did in a given test.
 
 ![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
 ## Failed test examples
 
-An incorrect state transition
+**Incorrect state transitions**
 
-An order can be placed only after its approval is complete. The code places
-the order without checking the status of the related approval.
-
+Example below shows code that places an order without checking the status of the related approval.
 ```python
 def place_order(order):
     order.status = "placed"  # Bug: order.approval.status is not checked.
@@ -61,11 +58,9 @@ TraceMismatch: OrderApproval: no matching TLA+ path at observation 2
 Observation 1 is a draft order with a pending approval. Observation 2 is a
 placed order whose approval is still pending, which the model does not allow.
 
-A stale read
+**Stale reads**
 
-Two clients each withdraw 7 from a balance of 10. Both read the balance before
-either withdrawal settles.
-
+Example that shows multiple withdraw actions resulting in an invalid balance.
 ```python
 def settle(self, client):
     if self.quotes[client] >= 7:  # Bug: uses the balance read earlier.
@@ -93,34 +88,23 @@ TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
 
 An assertion on the balance would also catch this bug, but someone has to
 remember to write it in each test. The model applies the same rule to every
-test that uses it.
+test that is mapped.
 
-## Quickstart
 
-You need Python 3.11+, pytest 8+, Java on `PATH`, and
-[`tla2tools.jar`](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4) from
-TLA+ tools 1.7.4. Install the plugin, register your model, check the setup, then
-check the model on its own:
+## Agent skill to convert existing TLA+ models into a regression test suite
+Copy the
+[scaffolding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/scaffold-pytest-tlaplus)
+into `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex) in your
+project. In a new session, ask it to scaffold tests from a `.tla` file or a
+directory of them. Its script also works without an agent:
 
 ```sh
-export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-python -m pip install pytest-tlaplus
-pytest-tlaplus init --model specs/Order.tla
-pytest-tlaplus doctor
-python -m pytest --tla-model-check
+python .claude/skills/scaffold-pytest-tlaplus/scripts/scaffold.py specs/ --out verification/formal/tests
 ```
 
-Next, record observations from a fixture and check them against the model. The
-[order example](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order)
-and the
-[Claude Code and Codex skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/pytest-tlaplus)
-show how.
-
-**No TLA+ model yet?** Copy the
-[onboarding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/onboard-pytest-tlaplus)
-into `.claude/skills/` (Claude Code) or `.agents/skills/` (Codex) in your
-project. In a new session, ask it to find a workflow, write a small model and
-build a first suite of regression tests. To write the model yourself, follow the
+It writes a test for each step that a model allows, and for each action in every
+state that forbids it. You or the agent then connect one driver class to the
+application. To write a first model, follow the
 [two-file approval example](https://pytest-tlaplus.readthedocs.io/en/latest/quickstart/).
 
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) ·
