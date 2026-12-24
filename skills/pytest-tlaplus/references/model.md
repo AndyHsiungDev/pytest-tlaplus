@@ -18,3 +18,5 @@ invariants = ["PaymentBeforeShipping"]
 ```
 
 Trace checks support named INIT and NEXT operators, simple scalar constants and state invariants. For overrides, constraints or SPECIFICATION, preserve standalone checking. Review a separate wrapper with equivalent semantics before using it. Never delete a directive to obtain a passing check.
+
+Trace checks enumerate every reachable state, even for a two-row trace, so the reachable state space must be finite. If a counter, queue or identifier grows without limit, instantiate the model in a separate TLA+ wrapper that bounds it and use the wrapper for traces. Choose bounds that still allow the behavior under test, and keep the original module, constants and bounds for standalone checking. Doctor checks syntax only. `trace ready` does not show that the model is finite.
