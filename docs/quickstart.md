@@ -98,9 +98,22 @@ def test_approve(pending_request):
 
 Run `python -m pytest -q test_approval.py`. Expect one passing test.
 Now remove `self.decision = actor` and rerun. The status assertion still passes,
-but observation 2 has `status="approved"` and `decided=False`. Expect
-`TraceMismatch: Approval: no matching TLA+ path at observation 2`.
-Restore the line to make the test pass again.
+but observation 2 has `status="approved"` and `decided=False`. Expect this
+failure.
+
+```text
+TraceMismatch: Approval: no matching TLA+ path at observation 2
+  Reason   transition
+  Previous {'status': 'pending', 'decided': False}
+  Rejected {'status': 'approved', 'decided': False}
+  status   'pending' -> 'approved'
+  Predecessors 1, candidates 0
+  Legal alternatives
+    Approve  {'status': 'approved', 'decided': True}
+```
+
+The last line shows the step that the model allows. It approves the request
+and records the decision. Restore the line to make the test pass again.
 
 ## Add observations to an existing fixture
 
@@ -115,7 +128,9 @@ explicit checkpoints, use `tla.observe(status="pending", decided=False)` and
 repeat after each modeled step. For a previously collected sequence, call
 `approval.check(rows)` directly.
 
-The plugin checks one contract after a successful test call, before teardown.
+The plugin checks one contract when the test call ends, before teardown.
+If the test itself fails, its traceback stays and a TLA+ section
+[checks the observations so far](runtime.md#reading-a-rejection).
 For a [Hypothesis test](regression.md#check-generated-examples), it
 checks each example before returning control to Hypothesis.
 

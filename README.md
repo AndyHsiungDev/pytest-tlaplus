@@ -53,10 +53,18 @@ test fails:
 
 ```text
 TraceMismatch: OrderApproval: no matching TLA+ path at observation 2
+  Reason   transition
+  Previous {'order': 'draft', 'approval': 'pending'}
+  Rejected {'order': 'placed', 'approval': 'pending'}
+  order    'draft' -> 'placed'
+  Predecessors 1, candidates 0
+  Legal alternatives
+    Approve  {'order': 'draft', 'approval': 'complete'}
 ```
 
 Observation 1 is a draft order with a pending approval. Observation 2 is a
 placed order whose approval is still pending, which the model does not allow.
+The only legal next step is to complete the approval.
 
 **Stale reads**
 
@@ -84,6 +92,15 @@ the second `settle`:
 
 ```text
 TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
+  Reason   transition
+  Previous {'event': 'SettleA', 'balance': 3, 'a': 'paid', 'b': 'pending'}
+  Rejected {'event': 'SettleB', 'balance': -4, 'a': 'paid', 'b': 'paid'}
+  event    'SettleA' -> 'SettleB'
+  balance  3 -> -4
+  b        'pending' -> 'paid'
+  Predecessors 1, candidates 0
+  Legal alternatives
+    SettleB  {'event': 'SettleB', 'balance': 3, 'a': 'paid', 'b': 'refused'}
 ```
 
 An assertion on the balance would also catch this bug, but someone has to
@@ -118,11 +135,25 @@ application. To write a first model, follow the
 python -m pytest --tla-explain --tla-report=traces.json
 ```
 
-Failures show the first unmatched observation and legal alternatives.
-Use `--tla-explain` to inspect a compatible path, hidden choices and actions
-that no passing control exercised. Reports include failed traces and can
-contain sensitive application data. Hidden model values and raw TLC output
-require explicit explanation. The optional pytest-xdist plugin can split scenarios across workers.
+Failures show the first unmatched observation and the steps that the model
+allows instead. If the test body fails, pytest keeps its traceback and adds
+a check of the observations recorded up to that point.
+
+| Option | Use |
+| --- | --- |
+| `--tla-explain` | Show a compatible path, hidden model values, actions that no passing control exercised and raw TLC output |
+| `--tla-report=FILE` | Write verified and failed traces and action coverage as JSON |
+| `--tla-partial` | Allow a selection that leaves out required cases, such as `-k control` |
+| `--tla-skip-missing-tools` | Skip the checks if Java or the TLA+ tools jar is missing |
+| `--tla-model-check` | Run only the configured standalone TLC profiles |
+
+Explained output and reports can contain sensitive application data. The
+optional pytest-xdist plugin can split scenarios across workers with `-n`.
+
+- [Scenarios and faults](https://pytest-tlaplus.readthedocs.io/en/latest/obligations/)
+  check that a test exercises the risk and catches the defect.
+- [Action labels](https://pytest-tlaplus.readthedocs.io/en/latest/runtime/#labeling-an-action)
+  tie an observation to a named model action.
 
 ## Limitations
 

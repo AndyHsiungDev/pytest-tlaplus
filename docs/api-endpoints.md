@@ -6,7 +6,7 @@ make that mistake on purpose, see which observation fails, then check two
 requests against committed SQLite state.
 
 You choose the requests in pytest and map application state to model fields.
-After the test body succeeds, pytest-tlaplus asks TLC whether **one path
+When the test body ends, pytest-tlaplus uses TLC to check whether **one path
 through the model explains the whole trace**.
 
 ![A pytest test runs the application and records observations. TLC compares them with the model and reports a match, a mismatch or a tool error.](images/how-it-works.png)
@@ -108,10 +108,17 @@ The status matches at both steps. Compare the model's required value of
 | 2. After POST | approved | True | **False** |
 
 The JSON assertion still passes. Pytest then reports the first observation
-that no model path can explain.
+that no model path can explain, and the step that the model allows instead.
 
 ```text
 TraceMismatch: Approval: no matching TLA+ path at observation 2
+  Reason   transition
+  Previous {'status': 'pending', 'decided': False}
+  Rejected {'status': 'approved', 'decided': False}
+  status   'pending' -> 'approved'
+  Predecessors 1, candidates 0
+  Legal alternatives
+    Approve  {'status': 'approved', 'decided': True}
 ```
 
 Restore `actor=actor` and rerun the test. A passing trace establishes that

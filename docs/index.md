@@ -21,9 +21,11 @@ Already have a model and tests? [Check the model and reuse a fixture](existing-p
 ![From a pytest test to a trace verdict. The recorder captures application state. TLC checks whether one model path explains all observations.](images/how-it-works.png)
 
 You supply a model, a mapping from application state to model fields and
-the operations to exercise. The plugin keeps your normal assertions. After
-the test body succeeds, it asks TLC to find **one consistent path** through
-all snapshots. A checker error fails the test separately from a mismatch.
+the operations to exercise. The plugin keeps your normal assertions. When
+the test body ends, it explores the model with TLC and looks for **one
+consistent path** through all snapshots. If the body failed, its traceback
+stays and the trace result follows it. A checker error fails the test
+separately from a mismatch.
 
 Running TLC on the standalone model answers a different question. It checks
 whether a rule can fail anywhere within the model's configured bounds.

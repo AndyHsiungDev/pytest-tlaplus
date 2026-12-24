@@ -22,16 +22,17 @@ An approval looks successful, but the audit trail has no decision.
 The [approval audit](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/test_decision_audit.py) implements activation,
 an omitted write and a faulty observer as [executable obligations](obligations.md).
 The [pytest integration tests](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/tests/test_obligations.py) cover missing controls,
-surviving faults and incorrect failures. Writer discovery, manifest loading and
-evidence tracking across revisions remain proposals.
+surviving faults and incorrect failures. The
+[pull request check](regression.md#require-evidence-on-a-pull-request) loads a
+versioned inventory, flags unregistered writers and compares model revisions.
 
 ## Options for expressing a contract
 
 | Option | What the author supplies | Main advantage | Main risk |
 | --- | --- | --- | --- |
 | Python contract and fixture, implemented | Module, fields, predicates and a snapshot callable | Fits existing pytest fixtures and arbitrary object graphs | A fixture can inadvertently mirror the implementation's bug |
-| Declarative manifest | Stable property IDs, model profiles, entry points, protected fields and test IDs in TOML | A PR tool can inspect changes without importing the app | Paths drift as functions move |
-| Action bindings | Map commands and outcomes to named TLA+ actions and input identities | Distinguishes two actions with the same state change | One request may span several transactions |
+| Declarative manifest, implemented as `pytest-tlaplus.toml` | Stable property IDs, model profiles, entry points, protected fields and test IDs in TOML | A PR tool can inspect changes without importing the app | Paths drift as functions move |
+| Action bindings, implemented as [action labels](runtime.md#labeling-an-action) | Map recorded labels to named TLA+ actions. A wrapper variable can record parameters | Distinguishes two actions with the same state change | One request may span several transactions |
 | State ownership rules | Declare permitted writers and observation points for each protected field | Finds new paths outside the known tests | ORM bulk updates, raw SQL and other processes can evade discovery |
 | Scenario and fault obligations, implemented for ordered traces | Activation predicates and named faults with a specific rejection point | Makes regression-test quality measurable | A faulty or unreachable mutant can mislead reviewers |
 

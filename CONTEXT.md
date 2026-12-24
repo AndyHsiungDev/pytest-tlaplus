@@ -17,6 +17,10 @@ model states can have the same projection.
 An ordered history of projected observations from one execution, beginning
 with its initial state.
 
+**Action label**
+A name recorded with an observation. It limits the step into that observation
+to the model actions declared for the name.
+
 **Control**
 An execution without an injected fault whose trace matches the model and
 satisfies any declared scenario.
@@ -24,6 +28,13 @@ satisfies any declared scenario.
 **Fault challenge**
 An execution that deliberately introduces a particular defect. A successful
 challenge shows that the check detects that defect at the expected observation.
+
+**Known violation**
+An execution whose trace matches the model while a named rule fails on every
+compatible model path.
+
+**Obligation**
+A control or fault challenge that a selected scenario requires for one input.
 
 **Evidence**
 A verified trace together with its test identity, model revision, projection,

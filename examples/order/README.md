@@ -1,6 +1,6 @@
 # Adopt the order project
 
-Use Python 3.11+, Java, and the pinned TLA+ tools 1.7.4 JAR. From the repository root with the built 0.2.0 wheel installed in an activated environment, run
+Use Python 3.11+, Java, and the pinned TLA+ tools 1.7.4 JAR. From the repository root with the built wheel installed in an activated environment, run
 
 ```sh
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
