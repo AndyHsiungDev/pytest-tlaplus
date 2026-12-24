@@ -138,17 +138,17 @@ def workers():
 
 def test_collection_order_wins(workers):
     payloads = [s.encode(w) for w in workers]
-    verdict = s.finish(s.merge(payloads, lost=[]), exitstatus=0)
-    assert verdict == s.finish(s.merge(payloads[::-1], lost=[]), exitstatus=0)
-    assert verdict.report["verified"] == 2 and verdict.exitstatus == 0
+    verdict = s.finish(s.merge(payloads, lost=[]))
+    assert verdict == s.finish(s.merge(payloads[::-1], lost=[]))
+    assert verdict.report["verified"] == 2 and verdict.met
     assert [entry["credit"] for entry in verdict.actions] == [True, False]
     assert "1" * 64 not in json.dumps(verdict.report)
 
 
 def test_mismatched_draws_with_same_set(workers):
     workers[1].outcomes[0].inputs = {"1" * 64: 1, "2" * 64: 2}
-    verdict = s.finish(s.merge([s.encode(w) for w in workers], lost=[]), exitstatus=0)
-    assert verdict.exitstatus == 1 and not verdict.report["evidence"]
+    verdict = s.finish(s.merge([s.encode(w) for w in workers], lost=[]))
+    assert not verdict.met and not verdict.report["evidence"]
     assert [o["status"] for o in verdict.report["obligations"]] == ["FAILED", "FAILED"]
     assert not any(entry["credit"] for entry in verdict.actions)
 
@@ -191,20 +191,19 @@ def test_untrusted_transport(workers, problem):
     if problem == "duplicate":
         payloads.append(s.encode(control))
     run = s.merge(payloads, lost=["gw0"] if problem == "worker loss" else [])
-    verdict = s.finish(run, exitstatus=0, policy=s.Policy(partial=True))
-    assert verdict.exitstatus == 1 and not verdict.report["complete"]
+    verdict = s.finish(run, policy=s.Policy(partial=True))
+    assert not verdict.met and not verdict.report["complete"]
     if problem != "worker loss":
         assert control.outcomes[0].nodeid not in verdict.report["evidence"]
-    assert s.finish(run, exitstatus=2).exitstatus == 2
 
 
 def test_plain_worker_loss_but_empty_manifest_keeps_pytest_status():
     node = "test_flow.py::test_plain"
     manifest = s.Manifest([s.Node(node, node)], [], [[node]])
     run = s.merge([s.encode(s.Run(manifest))], lost=[])
-    assert s.finish(run, exitstatus=0, policy=s.Policy(partial=True)).exitstatus == 1
+    assert s.finish(run, policy=s.Policy(partial=True)).met is False
     empty = s.merge([s.encode(s.Run())], lost=["gw1"])
-    assert s.finish(empty, exitstatus=0).exitstatus == 0
+    assert s.finish(empty).met
 
 
 def test_incomplete_tool_skip_cannot_waive_missing_teardown(workers):
@@ -214,5 +213,5 @@ def test_incomplete_tool_skip_cannot_waive_missing_teardown(workers):
     del row.phases["teardown"]
     row.missing_tool = True
     row.kind = row.evidence = row.inputs = None
-    verdict = s.finish(control, exitstatus=0, policy=s.Policy(partial=True, skip_missing_tools=True))
+    verdict = s.finish(control, policy=s.Policy(partial=True, skip_missing_tools=True))
     assert verdict.report["obligations"][0]["status"] == "MISSING"

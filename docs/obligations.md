@@ -148,8 +148,10 @@ healthy coverage, mutation baselines or Git evidence.
   filtering and selection by node ID.
 - The terminal summary names the pytest node for each passing, skipped or
   deselected case in a required group. Check the process exit code
-  in CI even if individual selected tests passed. Collection-only runs do not
-  require evidence. The controller collects worker results and checks each group once.
+  in CI even if individual selected tests passed. Runs with `--collect-only`,
+  `--setup-only` or `--setup-plan` do not require evidence. After an early stop,
+  for example with `-x`, the summary only counts the checks that never ran. The
+  JSON report names each one under `errors`. The controller collects worker results and checks each group once.
 - A contract absent from all selected tests is undiscoverable. The plugin
   cannot detect deletion of its last binding or an entirely filtered-out
   input combination. Run the complete contract suite in CI.
@@ -164,10 +166,13 @@ The summary gives each required case one status after teardown.
 | --- | --- |
 | PASS | Verified control or detected fault |
 | KNOWN VIOLATION | The named rule fails on every matching path |
-| FAILED | Test, setup, teardown, verification or input pairing failed |
+| FAILED | Test, subtest, setup, teardown, verification or input pairing failed |
 | SKIPPED | Pytest skip or expected failure, with its reason |
 | NOT SELECTED | Required sibling or scenario outside the selection |
 | MISSING | Unfinished or untrusted execution, including non-strict XPASS |
+
+If a plugin reruns a failed test in the same process, the last attempt decides
+its status. The same node run by two workers is a duplicate and earns nothing.
 
 For local work, `pytest -k control --tla-partial` waives only unselected
 cases. To work without Java or a jar, use `--tla-skip-missing-tools` or set

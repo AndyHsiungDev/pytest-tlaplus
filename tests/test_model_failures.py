@@ -212,3 +212,31 @@ def test_a_field_that_the_model_does_not_have_cannot_be_explored():
         explore(Contract(approval.module, ("status", "approver")), steps=1).report({"t": [
             dict(status="pending", approver="none"), dict(status="approved", approver="alice"),
         ]})
+
+
+BROKEN = {
+    "syntax": ("Init == x = = 0", "line 3, column 15"),
+    "undefined": ("Init == x = Missng", "line 3, col 13 to line 3, col 18 of module Kid"),
+    "duplicate": ("Init == x = 0\nInit == x = 1", "line 4, col 1 to line 4, col 13 of module Kid"),
+}
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+@pytest.mark.parametrize("imported", [False, True])
+def test_a_broken_model_names_its_module_and_line(tmp_path, kind, imported):
+    source, location = BROKEN[kind]
+    module = tmp_path / "Kid.tla"
+    module.write_text(f"---- MODULE Kid ----\nVARIABLE x\n{source}\nNext == UNCHANGED x\n====\n")
+    if imported:
+        module = tmp_path / "Top.tla"
+        module.write_text("---- MODULE Top ----\nEXTENDS Kid\n====\n")
+    with pytest.raises(ToolError) as exc:
+        Contract(module, ("x",)).check([{"x": 0}, {"x": 0}])
+    message = str(exc.value)
+    assert "Kid.tla" in message and location in message and "Top.tla" not in message
+    assert "Exception in thread" not in message
+
+    module.with_suffix(".cfg").write_text("INIT Init\nNEXT Next\n")
+    (tmp_path / "pytest-tlaplus.toml").write_text(f'[models.broken]\nmodule = "{module.name}"\n')
+    output = run(tmp_path, "doctor", module="pytest_tlaplus", ok=False)
+    assert "Kid.tla" in output and location in output and "Top.tla" not in output

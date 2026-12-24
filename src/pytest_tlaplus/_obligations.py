@@ -1,13 +1,12 @@
 """Bind a test's control and challenges before pytest filters its inputs."""
 
-import os
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 
+from ._evidence import portable
 from .contract import Contract, Scenario
 
 
@@ -60,16 +59,22 @@ _identity = pytest.StashKey[Identity]()
 def identify(item: pytest.Item) -> Identity:
     if _identity not in item.stash:
         root = item.config.invocation_params.dir
-        path = Path(os.path.relpath(item.path, root)).as_posix()
+        path = portable(item.path, root)
         _, sep, suffix = item.nodeid.partition("::")
         item.stash[_identity] = Identity(item.nodeid, path + sep + suffix)
     return item.stash[_identity]
 
 
+def tracked(item: pytest.Item) -> bool:
+    return bool(item.get_closest_marker("tla") or item.config.getoption("tla_model_check"))
+
+
 def capture(items: Iterable[pytest.Item]) -> None:
-    """Keep original IDs even when a scheduler later appends grouping suffixes."""
+    """
+    Keeps the original node IDs, because a scheduler can append grouping suffixes later.
+    """
     for item in items:
-        if item.get_closest_marker("tla") or item.config.getoption("tla_model_check"):
+        if tracked(item):
             identify(item)
 
 

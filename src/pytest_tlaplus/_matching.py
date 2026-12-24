@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ._projection import Projection, Scalar, Trace
-from ._tlc import ToolError
+from ._tools import ToolError
 
 if TYPE_CHECKING:
     from ._graph import Graph
@@ -34,6 +35,23 @@ def _kind(value: Scalar) -> str:
     if isinstance(value, bool):
         return "boolean"
     return "integer" if isinstance(value, int) else "string"
+
+
+def _agrees(fields: tuple[str, ...], state: Mapping[str, Scalar], observed: Mapping[str, Scalar]) -> bool:
+    """
+    Compares fields in contract order and stops at the first difference, as TLC does for
+    a conjunction. A later field may then hold another type.
+
+    Raises
+        ToolError: the first field that differs holds values of two types.
+    """
+    for field in fields:
+        actual, expected = _kind(state[field]), _kind(observed[field])
+        if actual != expected:
+            raise ToolError(f"Cannot check equality of {actual} and {expected} for {field}")
+        if state[field] != observed[field]:
+            return False
+    return True
 
 
 def _rejection(graph, rows, index, fields, required, previous, candidates, selected, reason):
@@ -71,7 +89,10 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
 
 
 def rejection_text(details: dict) -> str:
-    """Append bounded, projection-only context to the legacy first line."""
+    """
+    Explains a rejection from observed fields only. The text continues the first line of a
+    TraceMismatch message.
+    """
     lines = [f"Reason   {details['reason']}"]
     if "previous" in details:
         lines.append(f"Previous {details['previous']}")
@@ -111,10 +132,10 @@ def match(
     required: frozenset[str],
     allowed: tuple[frozenset[str] | None, ...] = (),
 ) -> Match:
-    keys = projection.trace(rows)
+    projection.trace(rows)
     result = Match(graph, [], [])
     previous = frozenset()
-    for index, key in enumerate(keys):
+    for index, observed in enumerate(rows):
         if index:
             candidates = {
                 (source, action, target)
@@ -124,15 +145,7 @@ def match(
         else:
             candidates = {(None, None, target) for target in graph.initial}
 
-        matching = set()
-        for edge in candidates:
-            row = graph.nodes[edge[2]].row
-            for field in projection.fields:
-                actual, expected = _kind(row[field]), _kind(rows[index][field])
-                if actual != expected:
-                    raise ToolError(f"Cannot check equality of {actual} and {expected} for {field}")
-            if projection.state(row) == key:
-                matching.add(edge)
+        matching = {e for e in candidates if _agrees(projection.fields, graph.nodes[e[2]].row, observed)}
 
         actions = allowed[index] if allowed else None
         selected = {e for e in matching if actions is None or e[1] in actions}
@@ -157,7 +170,10 @@ def match(
 
 
 def _complete(result: Match) -> None:
-    """Retain only prefixes extendible to the last row. Order by content, never fingerprints."""
+    """
+    Drops edges that cannot lead to the last row, then counts the paths and picks a
+    witness. The order follows state contents, because fingerprints differ between runs.
+    """
     order = {
         state: json.dumps(result.graph.nodes[state].values, sort_keys=True)
         for state in set().union(*result.layers)
@@ -185,7 +201,10 @@ def _complete(result: Match) -> None:
 def avoiding(
     match: Match, *, rule: str | None = None, action: str | None = None
 ) -> tuple[str, ...] | None:
-    """Find a complete history that stays healthy or never takes an action."""
+    """
+    Finds a complete path on which `rule` always holds or `action` never occurs. Returns
+    None if every matching path breaks the rule or takes the action.
+    """
     if not match.path_count:
         return None
     nodes = match.graph.nodes

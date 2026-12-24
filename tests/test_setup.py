@@ -84,9 +84,9 @@ def test_doctor_checks_operator_references(project):
 
 
 def test_parser_location():
-    from pytest_tlaplus.__main__ import _parse_error
+    from pytest_tlaplus._tools import parse_error
     text = '***Parse Error***\nEncountered "=" at line 2, column 11\nIn module OrderStates'
-    message = _parse_error(text, "Order.tla")
+    message = parse_error(text, "Order.tla")
     assert "OrderStates.tla" in message
     assert "line 2, column 11" in message
 

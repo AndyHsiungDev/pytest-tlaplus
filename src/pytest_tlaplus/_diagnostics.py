@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ._graph import permitted
 from ._matching import Match, avoiding, rejection_text
-from ._tlc import ToolError
+from ._tools import ToolError
 
 if TYPE_CHECKING:
     from ._recorder import Recording
@@ -77,11 +77,9 @@ def describe(
 
         kind = next((cls.__name__ for cls in (ToolError, TraceMismatch, ObligationError, ValueError)
                      if isinstance(error, cls)), type(error).__name__)
-        message = str(error)
-        if isinstance(error, ToolError):
-            # The rest of the message can contain a raw TLC transcript with full states.
-            message = message.partition("\n")[0]
-        record.update(kind=kind, message=message, observation=getattr(error, "observation", None))
+        record.update(kind=kind, message=str(error), observation=getattr(error, "observation", None))
+        if transcript := getattr(error, "transcript", ""):
+            record["transcript"] = transcript if explain else None
     if result is None:
         return record
     if result.violates:
@@ -103,9 +101,15 @@ def describe(
 
 
 def render(record: dict) -> str:
-    """Only render details present in this record, including opt-in explanations."""
+    """
+    Formats a record for the terminal. Hidden values appear only if the record holds them.
+    """
     if "kind" in record:
         lines = [f"{record['kind']}: {record['message']}"]
+        if record["kind"] == "ObligationError" and "rejected" in record:
+            lines[0] += rejection_text(record)
+        if "transcript" in record:
+            lines.append(record["transcript"] or "  Use --tla-explain to see the tool output")
     elif record["verdict"] == "fault":
         lines = [f"Fault {record['fault']} rejected at observation {record['observation']}"
                  + rejection_text(record)]
@@ -136,7 +140,10 @@ def render(record: dict) -> str:
 
 
 def actions(result: Match, required: frozenset[str]) -> dict:
-    """Preserve only compact graph facts until pytest establishes node-level credit."""
+    """
+    Reduces a match to the facts that action coverage needs. Pytest decides later whether
+    the node earns credit for them.
+    """
     try:
         healthy = permitted(result.graph, required)
     except ToolError as exc:

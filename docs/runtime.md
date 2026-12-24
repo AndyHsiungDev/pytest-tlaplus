@@ -141,6 +141,12 @@ model. For the included example, from the repository root, run
 (cd examples && java -cp "$TLA2TOOLS_JAR" tlc2.TLC -config Approval.cfg Approval)
 ```
 
+A `ToolError` message names the problem without the raw tool output, which can
+contain complete model states. For a syntax or name error it gives the module,
+line and column. Run pytest with `--tla-explain` to see the output, or read
+`ToolError.transcript` after a direct `Contract.check`. Standalone checks
+always print it.
+
 ## Limitations
 
 A passing trace establishes that one model path
@@ -165,8 +171,9 @@ A timeout or unexpected TLC output raises `ToolError` and leaves the trace unres
   integers or printable ASCII strings. Contract checks, checkpoints and
   coverage compare fields in contract order. An `IntEnum` matches its integer
   value. Booleans remain distinct from integers, even for `False` and `0`.
-  TLC can raise `ToolError` when a sample and a model field have incompatible
-  types. Prefer stable aliases over database IDs.
+  A contract check stops at the first field that differs. It raises `ToolError`
+  if the sample and the model have incompatible types for that field. Prefer
+  stable aliases over database IDs.
   Keep sensitive values out of traces and TLC diagnostics.
 - Use one marker per test and one ordered stream per execution. Each
   [Hypothesis example](regression.md#check-generated-examples) has its own

@@ -121,8 +121,8 @@ python -m pytest --tla-explain --tla-report=traces.json
 Failures show the first unmatched observation and legal alternatives.
 Use `--tla-explain` to inspect a compatible path, hidden choices and actions
 that no passing control exercised. Reports include failed traces and can
-contain sensitive application data. Hidden model values require explicit
-explanation. The optional pytest-xdist plugin can split scenarios across workers.
+contain sensitive application data. Hidden model values and raw TLC output
+require explicit explanation. The optional pytest-xdist plugin can split scenarios across workers.
 
 ## Limitations
 

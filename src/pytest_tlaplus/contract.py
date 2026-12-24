@@ -9,7 +9,7 @@ from ._config import TraceConfig, read_config
 from ._labels import ActionMap, Labels
 from ._matching import Match, avoiding, match, rejection_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
-from ._tlc import ToolError as ToolError
+from ._tools import ToolError as ToolError
 
 
 def validate_timeout(value: float) -> float:

@@ -227,7 +227,7 @@ def test_delivery(tla, ok):
     tla.observe(callbackDone=True, retryDone=False, writes=1)
 
 def fail(*args, **kwargs):
-    raise ToolError("Invalid TLC graph" + chr(10) + "private-" + "state")
+    raise ToolError("Invalid TLC graph", transcript="private-" + "state")
 
 Contract._graph = fail
 """)

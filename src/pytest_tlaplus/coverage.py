@@ -2,11 +2,11 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from ._evidence import controls, model_profile
-from ._projection import Projection
 from . import _labels
+from ._evidence import controls, model_profile
 from ._graph import permitted
-from ._tlc import ToolError
+from ._projection import Projection
+from ._tools import ToolError
 from .contract import Contract, TraceMismatch, _evaluate
 
 

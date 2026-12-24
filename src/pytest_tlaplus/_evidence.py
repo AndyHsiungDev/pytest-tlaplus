@@ -8,6 +8,17 @@ from ._projection import Projection
 from .contract import Contract, ToolError
 
 
+def portable(path: Path, root: Path) -> str:
+    """
+    Names a file by its POSIX path from `root`, or by its absolute path when Windows has
+    them on different drives.
+    """
+    try:
+        return Path(os.path.relpath(path, root)).as_posix()
+    except ValueError:
+        return path.absolute().as_posix()
+
+
 def _revision(module: Path) -> tuple[str, int, int, int]:
     try:
         stat = module.stat()
@@ -21,7 +32,7 @@ def model_profile(contract: Contract, root: Path):
     module = contract.module.absolute()
     revision = _revision(module)
     profile = dict(
-        model=Path(os.path.relpath(module, root)).as_posix(),
+        model=portable(module, root),
         sha256=revision[0],
         fields=list(contract.fields),
         invariants=list(contract.invariants),
@@ -32,8 +43,7 @@ def model_profile(contract: Contract, root: Path):
         config_revision = _revision(contract.config)
         if contract._settings.digest != config_revision[0]:
             raise ToolError(f"TLC configuration changed before verification: {contract.config}")
-        profile.update(config=Path(os.path.relpath(contract.config, root)).as_posix(),
-                       config_sha256=config_revision[0])
+        profile.update(config=portable(contract.config, root), config_sha256=config_revision[0])
     yield profile
     if contract.config and _revision(contract.config) != config_revision:
         raise ToolError(f"TLC configuration changed during verification: {contract.config}")

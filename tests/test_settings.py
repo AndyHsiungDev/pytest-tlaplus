@@ -5,7 +5,7 @@ import pytest
 
 from pytest_tlaplus import Contract, ToolError
 from pytest_tlaplus._models import Model
-from pytest_tlaplus._tlc import standalone
+from pytest_tlaplus._tlc import PropertyViolation, standalone
 from tests.test_models import ENTRY, TRACE, project, run
 
 
@@ -63,3 +63,26 @@ def test_fractional_timeout(project, monkeypatch):
         Contract(project / "specs/Order.tla", ("status",), timeout=0.25).check(
             [{"status": "new"}, {"status": "paid"}]
         )
+
+
+WIDE = r"""---- MODULE Wide ----
+EXTENDS Naturals
+VARIABLES x, y, z
+Init == x = 0 /\ y = 0 /\ z = 0
+Next == \/ x < 40 /\ x' = x + 1 /\ UNCHANGED <<y, z>>
+        \/ y < 40 /\ y' = y + 1 /\ UNCHANGED <<x, z>>
+        \/ z < 40 /\ z' = z + 1 /\ UNCHANGED <<x, y>>
+Small == ~(x = 9 /\ y = 9 /\ z = 9)
+====
+"""
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_a_violation_is_reported_while_other_workers_search_deeper(tmp_path, workers):
+    module = tmp_path / "Wide.tla"
+    module.write_text(WIDE)
+    config = module.with_suffix(".cfg")
+    config.write_text("INIT Init\nNEXT Next\nINVARIANT Small\n")
+    with pytest.raises(PropertyViolation, match="Invariant Small is violated") as exc:
+        standalone(module, config, workers=workers)
+    assert "State 28: <" in str(exc.value) and "State 29: <" not in str(exc.value)

@@ -1,6 +1,6 @@
-import os
+"""Interpret complete TLC runs. A result that is not fully understood is a ToolError."""
+
 import re
-import stat
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,46 +9,9 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import timing
+from . import _tools, timing
 from ._config import TraceConfig
-
-
-class ToolError(RuntimeError):
-    pass
-
-
-class MissingTool(ToolError):
-    """The configured jar or Java executable is absent."""
-
-
-def _jar() -> str:
-    jar = os.environ.get("TLA2TOOLS_JAR")
-    message = "Set TLA2TOOLS_JAR to the path of tla2tools.jar from TLA+ tools 1.7.4"
-    if not jar:
-        raise MissingTool(message)
-    try:
-        path = Path(jar)
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise ToolError(message)
-        return str(path.resolve())
-    except FileNotFoundError as exc:
-        raise MissingTool(message) from exc
-    except OSError as exc:
-        raise ToolError(f"Cannot access TLA2TOOLS_JAR: {exc}") from exc
-
-
-@contextmanager
-def _java_errors(operation: str, timeout: float) -> Iterator[None]:
-    try:
-        yield
-    except FileNotFoundError as exc:
-        raise MissingTool("Install Java and put java on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise ToolError(
-            f"{operation} timed out after {timeout} seconds. Check the model bounds and search size."
-        ) from exc
-    except (OSError, UnicodeError) as exc:
-        raise ToolError(f"Could not run {operation}: {exc}") from exc
+from ._tools import ToolError
 
 
 def _snapshot(module: Path) -> dict[Path, int]:
@@ -75,11 +38,11 @@ class Search:
 
 def _read_search(
     result: subprocess.CompletedProcess, invariant: str | None, dependencies: dict[str, str],
-    *, violation: str | None = None,
+    *, violation: str | None = None, workers: int = 1,
 ) -> Search:
     output = result.stdout
     lines = output.splitlines()
-    invalid = ToolError(f"Unexpected TLC result (exit {result.returncode})\n{output}")
+    invalid = ToolError(f"Unexpected TLC result (exit {result.returncode})", transcript=output)
 
     def summary(pattern):
         matches = re.findall(pattern, output, re.M)
@@ -123,7 +86,10 @@ def _read_search(
             violation or f"Error: Invariant {invariant} is violated.",
             "Error: The behavior up to this point is:",
         ]
-        if completed or errors != expected or not initial or len(states) < 2 or depth != len(states):
+        if completed or errors != expected or not initial or len(states) < 2:
+            raise invalid
+        # Other workers can finish a deeper level before TLC stops for the violation.
+        if depth < len(states) or (workers == 1 and depth != len(states)):
             raise invalid
         for index, state in enumerate(states, start=1):
             assignment = re.search(r"^(?:/\\ )?\w+ = .+", state, re.M)
@@ -138,7 +104,7 @@ class PropertyViolation(AssertionError):
     """A standalone counterexample, independent of application observations."""
 
 
-def _standalone_failure(result: subprocess.CompletedProcess, config: Path):
+def _standalone_failure(result: subprocess.CompletedProcess, config: Path, workers: int):
     output = result.stdout
     errors = [line for line in output.splitlines() if line.startswith("Error:")]
     complete = re.search(r"^Finished in .+ at \([^)]+\)\s*\Z", output, re.M)
@@ -162,11 +128,11 @@ def _standalone_failure(result: subprocess.CompletedProcess, config: Path):
         if (result.returncode == 11 and heading == "Deadlock reached.") or (
             result.returncode == 12 and re.fullmatch(r"Invariant \w+ is violated\.", heading)
         ):
-            search = _read_search(result, None, {}, violation=first)
+            search = _read_search(result, None, {}, violation=first, workers=workers)
             states = "".join(f"State {state}" for state in search.counterexample)
             raise PropertyViolation(f"{heading}\n{states.rstrip()}")
     raise ToolError(f"Unresolved standalone check (exit {result.returncode}). "
-                    f"Check the model and configuration with TLC.\n{output}")
+                    "Check the model and configuration with TLC", transcript=output)
 
 
 def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int = 1) -> Search:
@@ -189,32 +155,20 @@ def _run(
     standalone: bool = False, timeout: float = 30, workers: int = 1,
     revisions: dict[Path, int] | None = None,
 ) -> Search:
-    command = [
-        "java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}",
-        f"-DTLA-Library={module.absolute().parent}",
-        "-cp", _jar(), "tlc2.TLC",
-        "-workers", str(workers), *([] if standalone else ["-deadlock"]), *options, name,
-    ]
     if revisions is None:
         revisions = _snapshot(module)
-    with _java_errors("TLC", timeout):
-        runs = timing._runs.get()
-        if runs is None:
-            result = subprocess.run(
-                command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=timeout,
-            )
-        else:
-            result, measurement = timing._timed_run(command, cwd=work, timeout=timeout)
-    if "TLC2 Version 2.19 of 08 August 2024" not in result.stdout:
-        raise ToolError(f"Cannot verify TLC version. Use TLA+ tools 1.7.4.\n{result.stdout}")
+    result, measurement = _tools.tlc(
+        name, *([] if standalone else ["-deadlock"]), *options,
+        library=module.absolute().parent, work=work, timeout=timeout, workers=workers,
+    )
     dependencies = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
-        _standalone_failure(result, work / f"{name}.cfg")
+        _standalone_failure(result, work / f"{name}.cfg", workers)
     search = _read_search(result, invariant, dependencies)
+    runs = timing._runs.get()
     if runs is not None:
         if measurement is None:
-            raise ToolError(f"Missing or inconsistent TLC timing data\n{result.stdout}")
+            raise ToolError("Missing or inconsistent TLC timing data", transcript=result.stdout)
         runs.append(measurement)
     return search
 
@@ -224,7 +178,7 @@ def _dependencies(output, module, work, name, siblings):
     parsed_modules = {Path(path).stem for path in parsed_files}
     processed = set(re.findall(r"^Semantic processing of module (\w+)$", output, re.M))
     if not {name, module.stem} <= parsed_modules or parsed_modules != processed:
-        raise ToolError(f"Incomplete TLC module evidence\n{output}")
+        raise ToolError("Incomplete TLC module evidence", transcript=output)
 
     dependencies = {}
     workspace = work.resolve()

@@ -3,9 +3,10 @@ from pathlib import Path
 
 import pytest
 
-from . import _diagnostics, _distributed, _generated, _models, _obligations, _session
+from . import _attempt, _diagnostics, _distributed, _generated, _models, _obligations, _session
 from ._recorder import Recorder
-from ._tlc import MissingTool, PropertyViolation, ToolError, standalone
+from ._tlc import PropertyViolation, standalone
+from ._tools import MissingTool, ToolError
 from ._verification import Verification
 from .contract import Contract
 from .impact import assess
@@ -13,7 +14,10 @@ from .impact import assess
 _run = pytest.StashKey[_session.Run]()
 _verdict = pytest.StashKey[_session.Verdict]()
 _recorder = pytest.StashKey[Recorder]()
-_verification = pytest.StashKey[Verification]()
+
+
+def _without_bodies(config: pytest.Config) -> bool:
+    return config.option.collectonly or config.getoption("setuponly", False)
 
 
 def pytest_addoption(parser):
@@ -42,7 +46,7 @@ class ModelCheck(pytest.Item):
         self.model = model
 
     def runtest(self):
-        outcome = _session.staged(self)
+        outcome = _attempt.current(self).outcome
         try:
             search = standalone(self.model.module, self.model.config,
                                 timeout=self.model.timeout, workers=self.model.workers)
@@ -52,7 +56,11 @@ class ModelCheck(pytest.Item):
                 pytest.skip(str(exc))
             outcome.standalone = dict(status="violation" if isinstance(exc, PropertyViolation) else "unresolved")
             kind = "PropertyViolation" if isinstance(exc, PropertyViolation) else "ToolError"
-            pytest.fail(f"{self.name} {kind}: {exc}", pytrace=False)
+            message = f"{self.name} {kind}: {exc}"
+            # A standalone search has no application state to hide.
+            if transcript := getattr(exc, "transcript", ""):
+                message += "\n" + transcript
+            raise pytest.fail.Exception(message, pytrace=False) from None
         outcome.standalone = dict(status="passed", generated=search.generated, distinct=search.distinct)
 
     def reportinfo(self):
@@ -109,7 +117,7 @@ def pytest_collection_modifyitems(items):
 
 
 def pytest_collection_finish(session: pytest.Session) -> None:
-    if not session.config.option.collectonly:
+    if not _without_bodies(session.config):
         session.config.stash[_run] = _session.Run(_session.collect(session.items))
 
 
@@ -123,11 +131,13 @@ def tla(request: pytest.FixtureRequest) -> Recorder:
     return recorder
 
 
-@pytest.hookimpl(wrapper=True)
-def pytest_runtest_call(item: pytest.Item):
-    markers = list(item.iter_markers("tla"))
-    if not markers:
-        return (yield)
+def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
+    """
+    Resolves the one contract that a test declares, by object or by model name.
+
+    Raises
+        pytest.fail.Exception: the marker is repeated, malformed or names no usable model.
+    """
     if len(markers) != 1:
         pytest.fail("Use exactly one TLA+ contract per test", pytrace=False)
     marker = markers[0]
@@ -138,59 +148,68 @@ def pytest_runtest_call(item: pytest.Item):
     ):
         pytest.fail("Expected @pytest.mark.tla(contract)", pytrace=False)
     contract = marker.args[0]
-    if isinstance(contract, str):
-        if marker.kwargs:
-            pytest.fail("Named models do not declare scenarios", pytrace=False)
-        path = _models.project_file(item.config.invocation_params.dir)
-        try:
-            contract = _models.Model.resolve(path, contract, _models.entries(path)).contract()
-        except ValueError as exc:
-            pytest.fail(str(exc), pytrace=False)
-    generated = getattr(item.obj, "is_hypothesis_test", False)
-    case = _obligations.case_for(item, marker, contract)
-    check = item.stash[_verification] = Verification(item, contract, case, generated)
-    if generated:
-        recorder = item.stash.get(_recorder, None)
-        pair = case is not None and bool(contract.scenario(case.scenario).faults)
-        with _generated.examples(
-            item, recorder, check.check, pair=pair,
-            session_key=_distributed.key(item.config), on_error=check.remember,
-        ) as inputs:
-            result = yield
-        # An explicit Hypothesis example can suppress a verification exception.
-        if check.outcome.failures:
-            pytest.fail(_diagnostics.render(check.outcome.failures[0]), pytrace=False)
-        if pair:
-            check.outcome.inputs = dict(inputs)
-    else:
-        recorder = item.stash.setdefault(_recorder, Recorder())
-        with recorder.execution(check.check, on_error=check.remember):
-            result = yield
-    if check.missing:
-        check.outcome.missing_tool = True
-        pytest.skip(check.missing)
-    return result
+    if isinstance(contract, Contract):
+        return contract
+    if marker.kwargs:
+        pytest.fail("Named models do not declare scenarios", pytrace=False)
+    path = _models.project_file(item.config.invocation_params.dir)
+    try:
+        return _models.Model.resolve(path, contract, _models.entries(path)).contract()
+    except ValueError as exc:
+        pytest.fail(str(exc), pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item):
+    attempt = _attempt.current(item)
+    if attempt is None:
+        return (yield)
+    with attempt.body():
+        markers = list(item.iter_markers("tla"))
+        if not markers:
+            return (yield)
+        contract = _contract(item, markers)
+        generated = getattr(item.obj, "is_hypothesis_test", False)
+        case = _obligations.case_for(item, markers[0], contract)
+        check = attempt.verification = Verification(item, contract, case, generated, attempt.outcome)
+        if generated:
+            recorder = item.stash.get(_recorder, None)
+            pair = case is not None and bool(contract.scenario(case.scenario).faults)
+            with _generated.examples(
+                item, recorder, check.check, pair=pair,
+                session_key=_distributed.key(item.config), on_error=check.remember,
+            ) as inputs:
+                result = yield
+            check.confirm()
+            if pair:
+                attempt.outcome.inputs = dict(inputs)
+        else:
+            recorder = item.stash.setdefault(_recorder, Recorder())
+            with recorder.execution(check.check, on_error=check.remember):
+                result = yield
+        if check.missing:
+            attempt.outcome.missing_tool = True
+            pytest.skip(check.missing)
+        return result
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     report = yield
-    if report.when == "call" and _verification in item.stash:
-        check = item.stash[_verification]
-        del item.stash[_verification]
-        if not report.passed:
-            # A successful example never establishes a verdict for a failed node.
-            check.outcome.kind = check.outcome.inputs = check.outcome.evidence = None
-        if report.failed and call.excinfo:
-            check.failed_body(call.excinfo.value, report)
-    _session.record(item.config.stash[_run], item, report)
+    if attempt := _attempt.current(item):
+        attempt.record(item.config.stash[_run], report, call.excinfo.value if call.excinfo else None)
     return report
 
 
+def _stopped(session: pytest.Session) -> bool:
+    completed = (pytest.ExitCode.OK, pytest.ExitCode.TESTS_FAILED, pytest.ExitCode.NO_TESTS_COLLECTED)
+    return bool(session.shouldstop or session.shouldfail) or session.exitstatus not in completed
+
+
 @pytest.hookimpl(tryfirst=True)
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+def pytest_sessionfinish(session: pytest.Session) -> None:
     config = session.config
-    if config.option.collectonly:
+    if _without_bodies(config):
         return
     run = config.stash[_run]
     if _distributed.is_worker(config):
@@ -200,20 +219,20 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
         run = _distributed.receive(config)
 
     verdict = config.stash[_verdict] = _session.finish(
-        run, exitstatus=exitstatus, policy=_session.policy(config),
+        run, stopped=_stopped(session), policy=_session.policy(config),
     )
-    session.exitstatus = verdict.exitstatus
     result = verdict.report
     base = config.getoption("tla_base")
     if base:
-        result.update(assess(config.invocation_params.dir, base, "HEAD", result["evidence"]))
+        verdict.review(assess(config.invocation_params.dir, base, "HEAD", result["evidence"]))
         if result["gaps"]:
             reporter = config.pluginmanager.get_plugin("terminalreporter")
             if reporter:
                 for gap in result["gaps"]:
                     reporter.write_line(f"TLA+ review required: {gap}", red=True)
-            if session.exitstatus == pytest.ExitCode.OK:
-                session.exitstatus = pytest.ExitCode.TESTS_FAILED
+    # Another plugin or pytest itself may already have failed the session.
+    if not verdict.met and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
     result["exitstatus"] = int(session.exitstatus)
     if config.getoption("tla_model_check"):
         result["scope"] = "Configured standalone models only. No application behavior was checked."

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from tests.gate import gate, visits
 
 pytest_plugins = ["pytester"]
@@ -172,3 +174,53 @@ def test_large_path_count_survives_json_and_terminal_output():
         count = int(count, 16)
     assert count == 2 ** (size - 1)
     assert "Compatible paths" in render(record)
+
+
+SECRET = r"""---- MODULE Secret ----
+EXTENDS Naturals, Sequences
+VARIABLES step, hidden
+Init == step = 0 /\ hidden = <<"PRIVATE-STATE">>
+Next == step < 3 /\ step' = step + 1 /\ hidden' = IF step = 2 THEN Tail(<<>>) ELSE hidden
+====
+"""
+
+
+@pytest.mark.parametrize("explain", [False, True])
+def test_a_tool_failure_shows_the_transcript_only_when_asked(pytester, explain):
+    (pytester.path / "Secret.tla").write_text(SECRET)
+    result, report = run(pytester, """
+        from pathlib import Path
+
+        import pytest
+
+        from pytest_tlaplus import Contract
+
+        @pytest.mark.tla(Contract(Path("Secret.tla"), ("step",)))
+        def test_secret(tla):
+            tla.observe(step=0)
+            tla.observe(step=1)
+    """, *(["--tla-explain"] if explain else []))
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*ToolError: Unexpected TLC result*"])
+    output = result.stdout.str()
+    assert ("PRIVATE-STATE" in output) == ("PRIVATE-STATE" in json.dumps(report)) == explain
+    assert ("--tla-explain" in output) != explain
+    assert "During handling of the above exception" not in output
+
+
+def test_a_misplaced_fault_still_shows_the_rejected_transition(pytester):
+    gate(pytester.path)
+    result, _ = run(pytester, GATE + """
+fault = Fault("skip", 2, lambda rows: True)
+
+@pytest.mark.tla(model(Scenario("step", lambda rows: True, (fault,))), scenario="step")
+def test_step(tla, tla_fault):
+    tla.observe(visits=0)
+    tla.observe(visits=1)
+    if tla_fault:
+        tla.observe(visits=3)
+""", "-k", "skip", "--tla-partial")
+    result.assert_outcomes(failed=1, deselected=1)
+    output = result.stdout.str()
+    assert "expected rejection at observation 2, got 3" in output
+    assert "Legal alternatives" in output and "visits   1 -> 3" in output

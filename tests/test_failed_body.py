@@ -63,3 +63,27 @@ def test_body(tla, payload):
     [failure], = report["failures"].values()
     assert failure["trace"]["rows"] == visits(0, 7)
     assert not report["evidence"]
+
+
+@pytest.mark.parametrize("defect", ["trace", "tool"])
+def test_generated_verification_reports_only_the_final_example(pytester, defect):
+    pytest.importorskip("hypothesis")
+    gate(pytester.path)
+    value = "payload" if defect == "trace" else '"text" if payload > 6 else 1'
+    pytester.makepyfile(test_body=GATE + f"""
+from hypothesis import settings, given, strategies as st, HealthCheck
+
+@pytest.mark.tla(model())
+@settings(deadline=None, database=None, derandomize=True, max_examples=10,
+          suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(payload=st.integers(min_value=1, max_value=12))
+def test_body(tla, payload):
+    tla.observe(visits=0)
+    tla.observe(visits={value})
+""")
+    result = pytester.runpytest_subprocess("-q", "--tla-report=body.json")
+    result.assert_outcomes(failed=1)
+    report = json.loads((pytester.path / "body.json").read_text())
+    [failure], = report["failures"].values()
+    assert failure["kind"] == ("TraceMismatch" if defect == "trace" else "ToolError")
+    assert failure["rows"] == (visits(0, 2) if defect == "trace" else visits(0, "text"))

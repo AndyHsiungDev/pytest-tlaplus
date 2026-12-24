@@ -25,7 +25,13 @@ def _key(value):
 
 
 def input_digest(key: bytes, arguments: dict) -> str:
-    """Use only the canonical representation of the supported built-in values."""
+    """
+    Identifies the inputs of one example, so that workers can pair control and fault
+    examples without exchanging the values.
+
+    Raises
+        ValueError: an argument is not a supported built-in value.
+    """
     return hmac.digest(key, repr(_key(arguments)).encode("utf8"), "sha256").hex()
 
 

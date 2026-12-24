@@ -69,6 +69,16 @@ class Phase:
     reason: str = ""
     wasxfail: bool = False
 
+    @classmethod
+    def of(cls, report: pytest.TestReport) -> "Phase":
+        reason = getattr(report, "wasxfail", "")
+        if report.failed:
+            crash = getattr(report.longrepr, "reprcrash", None)
+            reason = crash.message if crash else str(report.longrepr)
+        elif report.skipped and not reason:
+            reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+        return cls(report.outcome, str(reason), hasattr(report, "wasxfail"))
+
 
 @dataclass
 class Outcome:
@@ -84,6 +94,12 @@ class Outcome:
     inputs: dict[str, int] | None = None
     missing_tool: bool = False
 
+    def revoke(self) -> None:
+        """
+        Withdraws the credit of a node that failed after its examples were verified.
+        """
+        self.kind = self.inputs = self.evidence = None
+
 
 @dataclass
 class Run:
@@ -91,31 +107,14 @@ class Run:
     outcomes: list[Outcome] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
-
-_staged = pytest.StashKey[Outcome]()
-
-
-def staged(item: pytest.Item) -> Outcome:
-    if _staged not in item.stash:
-        item.stash[_staged] = Outcome(_obligations.identify(item).nodeid)
-    return item.stash[_staged]
-
-
-def record(run: Run, item: pytest.Item, report: pytest.TestReport) -> None:
-    if not (item.get_closest_marker("tla") or item.config.getoption("tla_model_check")):
-        return
-    result = staged(item)
-    if not result.phases:
-        run.outcomes.append(result)
-    reason = getattr(report, "wasxfail", "")
-    if report.failed:
-        crash = getattr(report.longrepr, "reprcrash", None)
-        reason = crash.message if crash else str(report.longrepr)
-    elif report.skipped and not reason:
-        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
-    result.phases[report.when] = Phase(report.outcome, str(reason), hasattr(report, "wasxfail"))
-    if report.when == "teardown":
-        del item.stash[_staged]
+    def start(self, outcome: Outcome, *, replaces: Outcome | None) -> None:
+        """
+        Adds the outcome of a new attempt. Only an earlier attempt of the same item gives
+        way, so a second execution of one node ID still counts as a duplicate.
+        """
+        if replaces:
+            self.outcomes = [entry for entry in self.outcomes if entry is not replaces]
+        self.outcomes.append(outcome)
 
 
 @dataclass(frozen=True)
@@ -131,10 +130,16 @@ def policy(config: pytest.Config) -> Policy:
 
 @dataclass
 class Verdict:
-    exitstatus: int
+    """Whether the session met its obligations. Pytest's own failures are not part of it."""
+
+    met: bool
     report: dict
     lines: list[str]
     actions: list[dict]
+
+    def review(self, assessment: dict) -> None:
+        self.report.update(assessment)
+        self.met = self.met and not assessment["gaps"]
 
 
 _CREDIT = {"PASS", "KNOWN VIOLATION"}
@@ -167,7 +172,10 @@ def _status(node: Node, result: Outcome | None) -> tuple[str, str]:
 
 
 def _trusted(run: Run, errors: list[str]) -> dict[str, Outcome]:
-    """Reject every copy of duplicate work and every conflicting contract revision."""
+    """
+    Selects the outcomes that can earn credit. Every copy of duplicate work and every node
+    of a contract with conflicting revisions is left out and reported in `errors`.
+    """
     counts = Counter(o.nodeid for o in run.outcomes)
     selected = {node.nodeid for node in run.manifest.nodes}
     for node in sorted(counts):
@@ -185,8 +193,14 @@ def _trusted(run: Run, errors: list[str]) -> dict[str, Outcome]:
     return results
 
 
-def finish(run: Run, *, exitstatus: int, policy: Policy = Policy()) -> Verdict:
+def finish(run: Run, *, stopped: bool = False, policy: Policy = Policy()) -> Verdict:
+    """
+    Decides the credit of every selected node. After an early stop the printed lines only
+    count the nodes that never ran. The report still names them.
+    """
     errors = list(run.errors)
+    started = {outcome.nodeid for outcome in run.outcomes}
+    unstarted = {n.nodeid for n in run.manifest.nodes if n.nodeid not in started} if stopped else set()
     results = _trusted(run, errors)
     statuses = {n.nodeid: _status(n, results.get(n.nodeid)) for n in run.manifest.nodes}
     obligations, lines, actions = [], [], []
@@ -214,16 +228,21 @@ def finish(run: Run, *, exitstatus: int, policy: Policy = Policy()) -> Verdict:
                 unmet = True
             obligations.append(dict(nodeid=node, model=group.model, scenario=group.scenario,
                                     fault=fault, status=status, reason=reason))
+            if node in unstarted:
+                continue
             label = f"{group.model} / {group.scenario} / {fault or 'control'}"
             line = f"{status:14}{label}  {node or ''}".rstrip()
             lines.append(f"{line}  ({reason})" if reason else line)
 
+    printed = list(errors)
     for node in run.manifest.nodes:
         result = results.get(node.nodeid)
         status, reason = statuses[node.nodeid]
         unmet |= status == "FAILED"
         if status == "MISSING" and not (result and any(p.wasxfail for p in result.phases.values())):
             errors.append(f"Missing TLA+ verification: {node.nodeid} ({reason})")
+            if node.nodeid not in unstarted:
+                printed.append(errors[-1])
         if node.standalone:
             model = result.standalone if result else None
             if status == "SKIPPED":
@@ -244,18 +263,19 @@ def finish(run: Run, *, exitstatus: int, policy: Policy = Policy()) -> Verdict:
 
     if verified != len(obligations):
         lines.append(f"Verification incomplete: {verified} of {len(obligations)} obligations verified")
-    lines.extend(errors)
+    lines.extend(printed)
+    if unstarted:
+        checks = "check" if len(unstarted) == 1 else "checks"
+        lines.append(f"{len(unstarted)} TLA+ {checks} did not run because pytest stopped early")
     complete = (not errors and verified == len(obligations)
                 and all(status in _CREDIT for status, _ in statuses.values()))
-    if exitstatus == 0 and (unmet or errors):
-        exitstatus = 1
-    report = dict(exitstatus=int(exitstatus), evidence=evidence, failures=failures, diagnostics=diagnostics,
+    report = dict(evidence=evidence, failures=failures, diagnostics=diagnostics,
                   obligations=obligations, verified=verified, required=len(obligations), complete=complete)
     if models:
         report["models"] = models
     if errors:
         report["errors"] = errors
-    return Verdict(exitstatus, report, lines, actions)
+    return Verdict(not (unmet or errors), report, lines, actions)
 
 
 def encode(run: Run) -> str:
@@ -401,7 +421,10 @@ def _decode(payload: str) -> Run:
 
 
 def merge(payloads: Sequence[str], *, lost: Sequence[str]) -> Run:
-    """A worker may complete no tests, but every worker must agree on selection."""
+    """
+    Combines the payloads of all workers. A worker may complete no tests, but every worker
+    must agree on the selection. Problems become errors of the combined run.
+    """
     workers, errors = [], []
     for payload in payloads:
         try:

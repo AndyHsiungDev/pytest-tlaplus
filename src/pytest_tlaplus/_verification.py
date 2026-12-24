@@ -1,30 +1,42 @@
 """Verify recordings locally. A session decides credit only after teardown."""
 
+from collections.abc import Iterator
+
 import pytest
 
-from . import _diagnostics, _session
+from . import _diagnostics
 from ._evidence import model_profile
 from ._recorder import Recording
-from ._tlc import MissingTool
+from ._session import Outcome, policy
+from ._tools import MissingTool
 from .contract import Contract, ObligationError, ToolError, TraceMismatch
 
 
+def _leaves(exc: BaseException | None) -> Iterator[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        for nested in exc.exceptions:
+            yield from _leaves(nested)
+    elif exc is not None:
+        yield exc
+
+
 class Verification:
-    def __init__(self, item: pytest.Item, contract: Contract, case, generated: bool):
+    def __init__(self, item: pytest.Item, contract: Contract, case, generated: bool, outcome: Outcome):
         self.contract = contract
         self.scenario = case.scenario if case else None
         self.fault = case.fault if case else None
         self.generated = generated
-        self.outcome = _session.staged(item)
+        self.outcome = outcome
         self.root = item.config.invocation_params.dir
         self.explain = item.config.getoption("tla_explain")
         self.export = bool(item.config.getoption("tla_report"))
         self.collect = self.explain or self.export
         self.evidence = self.export or bool(item.config.getoption("tla_base"))
-        self.allow_missing = _session.policy(item.config).skip_missing_tools
+        self.allow_missing = policy(item.config).skip_missing_tools
         self.missing = None
         self.ordinal = 0
         self.bodies = {}
+        self.rejections = {}
 
     def _describe(self, result, recording, profile, error=None):
         return dict(_diagnostics.describe(
@@ -43,6 +55,16 @@ class Verification:
         self.outcome.actions.append(dict(profile=profile, **facts))
 
     def check(self, recording: Recording) -> None:
+        """
+        Verifies one recording and keeps the result for the end of the call.
+
+        Raises
+            pytest.fail.Exception: verification failed in a test without generated examples.
+            TraceMismatch: a generated example has no matching path.
+            ObligationError: a generated example misses its scenario or fault.
+            ValueError: a generated example recorded unusable observations.
+            ToolError: there is no verdict for a generated example.
+        """
         self.ordinal += 1
         outcome = self.outcome
         profile = None
@@ -65,13 +87,16 @@ class Verification:
             if result is not None and profile is not None:
                 profile["dependencies"] = result.graph.dependencies
             record = self._describe(result, recording, profile, exc)
-            outcome.failures.append(record)
             self._coverage(result, profile, record["message"])
-            if self.generated:
-                if isinstance(exc, ToolError):
-                    raise ToolError(record["message"]) from None
+            if self.generated and not isinstance(exc, ToolError):
+                self.rejections[id(exc)] = exc, record
                 raise
-            pytest.fail(_diagnostics.render(record), pytrace=False)
+            text = _diagnostics.render(record)
+            error = (ToolError(text.removeprefix("ToolError: ")) if self.generated
+                     else pytest.fail.Exception(text, pytrace=False))
+            self.rejections[id(error)] = error, record
+            # The causes hold process details that the rendered record leaves out.
+            raise error from None
 
         outcome.profile = profile
         outcome.kind = result.kind
@@ -88,28 +113,43 @@ class Verification:
                 outcome.evidence = data
 
     def remember(self, recording: Recording, exc: BaseException) -> None:
-        # Hypothesis may discard examples or shrink a failure. Diagnose only
-        # the recording attached to the exception that actually reaches pytest.
         if isinstance(exc, (Exception, pytest.fail.Exception)):
             self.bodies[id(exc)] = (exc, recording)
 
-    def failed_body(self, exc: BaseException, report: pytest.TestReport) -> None:
-        if id(exc) not in self.bodies:
-            if isinstance(exc, BaseExceptionGroup):
-                for leaf in exc.exceptions:
-                    self.failed_body(leaf, report)
-            return
-        _, recording = self.bodies[id(exc)]
+    def confirm(self) -> None:
+        """
+        Closes a call whose body returned normally.
+
+        Raises
+            pytest.fail.Exception: the test hid the verification failure of an example.
+        """
+        if self.rejections:
+            _, record = list(self.rejections.values())[-1]
+            pytest.fail(_diagnostics.render(record), pytrace=False)
+
+    def conclude(self, exc: BaseException | None, report: pytest.TestReport) -> None:
+        """
+        Publishes the failures behind the exception that reached pytest. Hypothesis tries
+        many others while it shrinks. If none of them match, the last rejection counts.
+        """
+        known = [id(leaf) for leaf in _leaves(exc)]
+        records = [self.rejections[key][1] for key in known if key in self.rejections]
+        if report.failed:
+            records += [self._body(*self.bodies[key], report) for key in known if key in self.bodies]
+        if self.rejections and not records:
+            _, record = list(self.rejections.values())[-1]
+            records.append(record)
+        self.outcome.failures.extend(records)
+
+    def _body(self, exc: BaseException, recording: Recording, report: pytest.TestReport) -> dict:
         try:
             trace, message = self._prefix(recording)
         except Exception as secondary:
             message = f"TLA+ diagnosis unavailable ({type(secondary).__name__})"
             trace = dict(verdict="unavailable", message=message)
         report.sections.append(("TLA+ trace", message))
-        self.outcome.failures.append(dict(
-            kind=type(exc).__name__, message=str(exc), scenario=self.scenario,
-            fault=self.fault, trace=trace,
-        ))
+        return dict(kind=type(exc).__name__, message=str(exc), scenario=self.scenario,
+                    fault=self.fault, trace=trace)
 
     def _prefix(self, recording):
         count = len(recording.rows)

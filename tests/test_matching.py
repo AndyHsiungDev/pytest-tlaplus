@@ -2,7 +2,7 @@ from enum import IntEnum
 
 import pytest
 
-from pytest_tlaplus import ToolError, TraceMismatch
+from pytest_tlaplus import Contract, ToolError, TraceMismatch
 from pytest_tlaplus._graph import Graph, Node
 from pytest_tlaplus._matching import avoiding, match, rejection_text
 from pytest_tlaplus._projection import Projection
@@ -133,3 +133,24 @@ def test_rule_rejection(tmp_path):
     error = exc.value
     assert (error.observation, error.details["universal_rules"]) == (4, ["FewVisits"])
     assert "Enter" in str(error) and "FewVisits" in str(error)
+
+
+def test_an_earlier_field_rules_out_a_candidate_before_types_are_compared(tmp_path):
+    module = tmp_path / "Job.tla"
+    module.write_text(r"""---- MODULE Job ----
+VARIABLES status, result
+Init == status = "run" /\ result = "none"
+Finish == status = "run" /\ status' = "done" /\ result' = 7
+Fail == status = "run" /\ status' = "failed" /\ result' = "error"
+Next == Finish \/ Fail
+====
+""")
+    start = dict(status="run", result="none")
+    job = Contract(module, ("status", "result"))
+    job.check([start, dict(status="done", result=7)])
+    with pytest.raises(ToolError, match="equality of integer and string for result"):
+        job.check([start, dict(status="done", result="error")])
+    with pytest.raises(TraceMismatch, match="observation 2"):
+        job.check([start, dict(status="lost", result=7)])
+    with pytest.raises(ToolError, match="for result"):
+        Contract(module, ("result", "status")).check([start, dict(status="done", result=7)])

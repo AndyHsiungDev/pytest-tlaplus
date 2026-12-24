@@ -2,17 +2,17 @@
 
 import json
 import re
-import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
-from . import _tlc
+from . import _tlc, _tools
 from ._config import TraceConfig
 from ._projection import Projection, Scalar
-from ._tlc import Search, ToolError
+from ._tlc import Search
+from ._tools import ToolError
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,13 @@ class Graph:
 
 
 def _declarations(xml: str, name: str) -> tuple[str, ...]:
-    """SANY includes inherited declarations in the root module's symbol table."""
+    """
+    Reads the state variables from SANY's symbol table. The root module also lists the
+    declarations it inherits.
+
+    Raises
+        ValueError: the table is incomplete or contradicts itself.
+    """
     root = ElementTree.fromstring(xml)
     if root.tag != "modules" or [n.text for n in root.findall("RootModule")] != [name]:
         raise ValueError("unexpected root module")
@@ -79,21 +85,18 @@ def _declarations(xml: str, name: str) -> tuple[str, ...]:
 
 
 def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
-    with TemporaryDirectory(prefix="pytest-tlaplus-sany-") as directory:
-        command = [
-            "java", f"-Djava.io.tmpdir={directory}", "-cp", _tlc._jar(),
-            "tla2sany.xml.XMLExporter", "-o", "-I", str(module.absolute().parent), module.name,
-        ]
-        with _tlc._java_errors("SANY variable discovery", timeout):
-            result = subprocess.run(command, cwd=directory, capture_output=True,
-                                    text=True, timeout=timeout)
-    if result.returncode:
-        raise ToolError(f"SANY variable discovery failed (exit {result.returncode})\n"
-                        f"{result.stderr or ''}{result.stdout}")
+    """
+    Lists every state variable of the module, including inherited ones.
+
+    Raises
+        MissingTool: the jar or Java is absent.
+        ToolError: the module does not parse, or SANY's metadata is incomplete.
+    """
+    xml = _tools.export_declarations(module, timeout=timeout)
     try:
-        return _declarations(result.stdout, module.stem)
+        return _declarations(xml, module.stem)
     except (ValueError, ElementTree.ParseError) as exc:
-        raise ToolError(f"Invalid SANY variable metadata: {exc}\n{result.stderr or ''}") from exc
+        raise ToolError(f"Invalid SANY variable metadata: {exc}", transcript=xml) from exc
 
 
 def view_source(
@@ -114,7 +117,12 @@ _CLOSE = {"<<": ">>", "[": "]", "(": ")", "{": "}"}
 
 
 def _components(text: str) -> list[str]:
-    """Split only at commas of the outer tuple, skipping quoted and nested values."""
+    """
+    Splits a printed VIEW tuple at its outer commas.
+
+    Raises
+        ValueError: the text is not one balanced tuple.
+    """
     if not text.startswith("<<") or not text.endswith(">>"):
         raise ValueError("expected a VIEW tuple")
     contents = text[2:-2]
@@ -250,7 +258,13 @@ def load(
 
 
 def permitted(graph: Graph, required: frozenset[str]) -> Graph:
-    """Retain only states reachable without crossing a rejected state."""
+    """
+    Keeps only the states that are reachable without visiting one that breaks a required
+    rule.
+
+    Raises
+        ToolError: every initial state breaks a required rule.
+    """
     excluded = {k for k, node in graph.nodes.items() if node.failed & required}
     if not excluded:
         return graph

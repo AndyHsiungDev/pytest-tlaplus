@@ -8,7 +8,8 @@ import pytest
 from pytest_tlaplus import ToolError
 from pytest_tlaplus._config import TraceConfig
 from pytest_tlaplus._graph import load, permitted, variables, view_source
-from pytest_tlaplus._tlc import MissingTool, standalone, violates
+from pytest_tlaplus._tlc import standalone, violates
+from pytest_tlaplus._tools import MissingTool
 from pytest_tlaplus.timing import measure_tlc
 from tests.gate import gate
 
