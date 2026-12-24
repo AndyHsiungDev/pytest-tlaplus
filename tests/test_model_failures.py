@@ -23,6 +23,9 @@ def wrap_tlc(monkeypatch, *, before=None, after=None):
     original = subprocess.run
 
     def wrapped(command, **kwargs):
+        # Discovery uses SANY first. Only TLC emits a graph and a search transcript.
+        if "tlc2.TLC" not in command and not before:
+            return original(command, **kwargs)
         if before:
             before()
         result = original(command, **kwargs)
@@ -100,7 +103,7 @@ def test_an_unusable_mutant_is_neither_killed_nor_survived(tmp_path, source, mes
         audit_mutations(approval, "approve", "DecisionRecorded", mutant, approve)
 
 
-@pytest.mark.parametrize(("java", "message"), [(False, "Install Java"), (True, "Could not run TLC")])
+@pytest.mark.parametrize(("java", "message"), [(False, "Install Java"), (True, "Could not run SANY variable discovery")])
 def test_java_that_cannot_start_is_a_tool_error(tmp_path, monkeypatch, java, message):
     if java:
         (tmp_path / "java").write_text("not executable")
@@ -157,17 +160,15 @@ def test_an_unknown_exit_status_is_a_tool_error(monkeypatch):
         approval.check([PENDING, APPROVED], scenario="approve")
 
 
-def test_a_witness_must_cover_every_observation(monkeypatch):
-    wrap_tlc(monkeypatch, after=rewrite(
-        (r"^State 3: <.*?\n\n", ""), (r"graph search is 3\.", "graph search is 2."),
-    ))
-    with pytest.raises(ToolError, match="Incomplete TLC trace witness"):
+def test_a_witness_needs_a_complete_reachable_graph(monkeypatch):
+    wrap_tlc(monkeypatch, after=rewrite((r"graph search is 3\.", "graph search is 2.")))
+    with pytest.raises(ToolError, match="Inconsistent TLC graph reachability or depth"):
         DELIVERY.check(CALLBACK)
 
 
-def test_a_mismatch_cannot_come_from_a_search_that_reached_the_end(monkeypatch):
-    wrap_tlc(monkeypatch, after=rewrite(totals(2, 2), (r"graph search is 1\.", "graph search is 2.")))
-    with pytest.raises(ToolError, match="contradicts"):
+def test_a_mismatch_cannot_come_from_an_incomplete_graph(monkeypatch):
+    wrap_tlc(monkeypatch, after=rewrite(totals(3, 3)))
+    with pytest.raises(ToolError, match="Incomplete TLC graph"):
         approval.check([PENDING, dict(APPROVED, decided=False)], scenario="approve")
 
 
@@ -185,10 +186,9 @@ NODE = r"(?m)^(-?\d+ \[label=.*style = filled.*)$"
 
 
 @pytest.mark.parametrize(("damage", "message"), [
-    (lambda result, work: (work / "graph.dot").unlink(), "Cannot read TLC graph"),
-    (graph(lambda text: re.sub(NODE, r"\1\n\1", text, count=1)), "Duplicate TLC state"),
-    (graph(lambda text: re.sub(r"writes = 0", r"writes = 0\\n/\\\\ writes = 0", text, count=1)),
-     "Duplicate field"),
+    (lambda result, work: (work / "graph.dot").unlink(), "Cannot stage or read TLC graph"),
+    (graph(lambda text: re.sub(NODE, r"\1\n\1", text, count=1)), "Duplicate TLC graph node"),
+    (graph(lambda text: text.replace('label="<<', 'label="<<0, ', 1)), "wrong VIEW arity"),
     (graph(lambda text: re.sub(r'(?m)^(-?\d+ -> -?\d+) .*$', r"\1;", text, count=1)),
      "Unsupported TLC graph entry"),
     (graph(lambda text: re.sub(r"(?m)^-?\d+ -> .*\n", "", text, count=1)), "missing action labels"),
@@ -199,16 +199,44 @@ def test_a_damaged_graph_is_not_an_inventory(monkeypatch, damage, message):
         explore(DELIVERY, steps=2)
 
 
-def test_a_state_that_is_not_scalar_cannot_be_explored(tmp_path):
+def test_a_non_scalar_projection_cannot_be_explored(tmp_path):
     module = tmp_path / "Bag.tla"
     module.write_text("---- MODULE Bag ----\nVARIABLE items\nInit == items = {1}\n"
                       "Next == items' = {}\n====\n")
-    with pytest.raises(ToolError, match="Unsupported TLC state"):
+    with pytest.raises(ToolError, match="expected a scalar projection for items"):
         explore(Contract(module, ("items",)), steps=1)
 
 
 def test_a_field_that_the_model_does_not_have_cannot_be_explored():
-    with pytest.raises(ValueError, match="projected fields"):
+    with pytest.raises(ToolError, match="Unknown operator.*approver"):
         explore(Contract(approval.module, ("status", "approver")), steps=1).report({"t": [
             dict(status="pending", approver="none"), dict(status="approved", approver="alice"),
         ]})
+
+
+BROKEN = {
+    "syntax": ("Init == x = = 0", "line 3, column 15"),
+    "undefined": ("Init == x = Missng", "line 3, col 13 to line 3, col 18 of module Kid"),
+    "duplicate": ("Init == x = 0\nInit == x = 1", "line 4, col 1 to line 4, col 13 of module Kid"),
+}
+
+
+@pytest.mark.parametrize("kind", BROKEN)
+@pytest.mark.parametrize("imported", [False, True])
+def test_a_broken_model_names_its_module_and_line(tmp_path, kind, imported):
+    source, location = BROKEN[kind]
+    module = tmp_path / "Kid.tla"
+    module.write_text(f"---- MODULE Kid ----\nVARIABLE x\n{source}\nNext == UNCHANGED x\n====\n")
+    if imported:
+        module = tmp_path / "Top.tla"
+        module.write_text("---- MODULE Top ----\nEXTENDS Kid\n====\n")
+    with pytest.raises(ToolError) as exc:
+        Contract(module, ("x",)).check([{"x": 0}, {"x": 0}])
+    message = str(exc.value)
+    assert "Kid.tla" in message and location in message and "Top.tla" not in message
+    assert "Exception in thread" not in message
+
+    module.with_suffix(".cfg").write_text("INIT Init\nNEXT Next\n")
+    (tmp_path / "pytest-tlaplus.toml").write_text(f'[models.broken]\nmodule = "{module.name}"\n')
+    output = run(tmp_path, "doctor", module="pytest_tlaplus", ok=False)
+    assert "Kid.tla" in output and location in output and "Top.tla" not in output

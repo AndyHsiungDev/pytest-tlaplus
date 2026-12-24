@@ -3,8 +3,20 @@ from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path
 
+from . import _labels
 from ._projection import Projection
 from .contract import Contract, ToolError
+
+
+def portable(path: Path, root: Path) -> str:
+    """
+    Names a file by its POSIX path from `root`, or by its absolute path when Windows has
+    them on different drives.
+    """
+    try:
+        return Path(os.path.relpath(path, root)).as_posix()
+    except ValueError:
+        return path.absolute().as_posix()
 
 
 def _revision(module: Path) -> tuple[str, int, int, int]:
@@ -20,17 +32,18 @@ def model_profile(contract: Contract, root: Path):
     module = contract.module.absolute()
     revision = _revision(module)
     profile = dict(
-        model=Path(os.path.relpath(module, root)).as_posix(),
+        model=portable(module, root),
         sha256=revision[0],
         fields=list(contract.fields),
         invariants=list(contract.invariants),
     )
+    if contract.actions:
+        profile["actions"] = {name: list(names) for name, names in contract.actions.items()}
     if contract.config:
         config_revision = _revision(contract.config)
         if contract._settings.digest != config_revision[0]:
             raise ToolError(f"TLC configuration changed before verification: {contract.config}")
-        profile.update(config=Path(os.path.relpath(contract.config, root)).as_posix(),
-                       config_sha256=config_revision[0])
+        profile.update(config=portable(contract.config, root), config_sha256=config_revision[0])
     yield profile
     if contract.config and _revision(contract.config) != config_revision:
         raise ToolError(f"TLC configuration changed during verification: {contract.config}")
@@ -64,6 +77,21 @@ def rejection(record, profile, *, fault=None) -> str | None:
     if type(record.get("steps")) is not int or record["steps"] != len(rows) - 1:
         return "invalid steps"
     try:
+        actions = _labels.normalize(profile.get("actions", {}))
+        if _labels.normalize(record.get("actions", {})) != actions:
+            return "mismatched actions"
+        if actions and ("labels" not in record or "kind" not in record):
+            return "missing labels or case classification"
+        if "labels" in record:
+            if not isinstance(record["labels"], list):
+                return "invalid labels"
+            _labels.resolve(actions, record["labels"], len(rows))
+    except ValueError:
+        return "invalid actions or labels"
+    expected = "fault" if fault is not None else "control"
+    if record.get("kind", expected) != expected or record.get("violates") is not None:
+        return "invalid case classification"
+    try:
         Projection(profile["fields"]).trace(rows)
     except ValueError:
         return "invalid row fields or values"
@@ -91,7 +119,9 @@ def controls(run, profile):
         raise ValueError("Expected a decoded pytest-tlaplus report with evidence")
     if type(run.get("exitstatus")) is not int or run["exitstatus"] != 0:
         raise ValueError("Expected a successful pytest run")
-    traces, excluded = {}, {}
+    if run.get("complete", True) is not True:
+        raise ValueError("Expected a complete successful pytest run")
+    traces, excluded, labels = {}, {}, {}
     for parent, entry in run["evidence"].items():
         for node, record in histories(parent, entry):
             reason = rejection(record, profile)
@@ -99,4 +129,5 @@ def controls(run, profile):
                 excluded[node] = reason
             else:
                 traces[node] = record["rows"]
-    return traces, excluded
+                labels[node] = record.get("labels")
+    return traces, excluded, labels

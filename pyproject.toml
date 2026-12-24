@@ -59,3 +59,6 @@ source = ["src/pytest_tlaplus", "*/site-packages/pytest_tlaplus"]
 examples = ["django>=5.2", "fastapi", "httpx", "anyio>=4", "aiosqlite>=0.20"]
 generation = ["hypothesis>=6"]
 comparison = ["z3-solver"]
+
+[tool.setuptools.package-data]
+pytest_tlaplus = ["py.typed"]

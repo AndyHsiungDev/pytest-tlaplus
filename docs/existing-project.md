@@ -9,7 +9,7 @@ provides a complete SQLite example and runnable negative controls.
 
 ## Set up the project
 
-These commands use pytest-tlaplus 0.2.0, Python 3.11+, pytest 8+, Java on
+These commands use the repository version of pytest-tlaplus, Python 3.11+, pytest 8+, Java on
 `PATH` and [TLA+ tools 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
 Until the release is available, install from the repository with
 `python -m pip install git+https://github.com/AndyHsiungDev/pytest-tlaplus.git@main`.
@@ -49,6 +49,9 @@ The read-only doctor checks the plugin entry point, Java, the TLC banner,
 module parsing and local imports. Once a trace is configured, it checks
 compatibility and parses the generated wrapper too. Readiness is a setup
 check. TLC must still evaluate the configuration, constants and properties.
+For a syntax failure, follow the reported module, line and column, including
+when an imported sibling is at fault. A generated wrapper location calls for
+checking the configured operator names.
 
 `--tla-model-check` collects only the named profiles. Each uses its original
 configuration bytes, including deadlock settings. Use `-k small` to narrow
@@ -120,6 +123,41 @@ observer yields the same mismatch. A separate read distinguishes the faults.
 A tool error earns no detection credit. A separate pay-after-shipping
 case exposes a gap in this example service at observation 4. The service
 accepts a second payment that the model disallows.
+
+## Trace bounds and model settings
+
+The graph checker needs a finite reachable state space. A short application
+history cannot bound an unbounded model. Add guards in TLA+ or use a
+[bounded wrapper](runtime.md#choosing-bounds) and bind its constants in
+the configuration. Keep the original standalone profile if its assumptions
+differ. Doctor checks syntax and cannot certify finiteness.
+
+To change budgets or declare action labels, edit the existing profile.
+For example, this is a complete replacement for the Order tables.
+
+```toml
+[models.order]
+module = "specs/Order.tla"
+timeout = 120
+workers = 4
+
+[models.order.trace]
+fields = ["status", "paid", "shipped"]
+invariants = ["PaymentBeforeShipping"]
+
+[models.order.trace.actions]
+paid = ["Pay"]
+shipped = ["Ship"]
+```
+
+Set `timeout` on the model. It accepts positive finite seconds, including
+fractions, up to 2147483.647. The default is 30 seconds **per verification
+process**. Discovery and exploration get separate budgets. Doctor keeps
+15-second probes. `workers` is a positive integer up to 2147483647 and
+defaults to one. Only standalone searches apply higher counts. Several
+xdist workers running profiles can multiply CPU and memory use. A parallel
+counterexample may appear in a different order. Resource settings leave
+model identity unchanged.
 
 ## Configuration compatibility
 

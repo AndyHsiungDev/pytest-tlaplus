@@ -8,6 +8,7 @@ import pytest
 
 from pytest_tlaplus import Contract, ToolError
 from pytest_tlaplus.coverage import explore
+from tests.gate import gate
 
 pytest_plugins = ["pytester"]
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -147,8 +148,10 @@ def test_missing_parsing_record_is_not_an_empty_dependency_set(tmp_path, monkeyp
     (tmp_path / "Approval.tla").write_bytes((EXAMPLES / "Approval.tla").read_bytes())
     run = subprocess.run
 
-    def incomplete(*args, **kwargs):
-        result = run(*args, **kwargs)
+    def incomplete(command, **kwargs):
+        result = run(command, **kwargs)
+        if "tlc2.TLC" not in command:
+            return result
         output = re.sub(rf"(?m)^Parsing file .*/{removed}\.tla\n", "", result.stdout)
         assert output != result.stdout
         result.stdout = output
@@ -159,3 +162,41 @@ def test_missing_parsing_record_is_not_an_empty_dependency_set(tmp_path, monkeyp
         approval(model).check([
             dict(status="pending", decided=False), dict(status="approved", decided=True)
         ])
+
+
+OTHER_DRIVE = """
+import os
+
+original = os.path.relpath
+
+def relpath(path, start=os.curdir):
+    if "other-drive" in str(path):
+        raise ValueError("path is on mount 'C:', start on mount 'D:'")
+    return original(path, start)
+
+os.path.relpath = relpath
+"""
+
+
+def test_a_model_on_another_drive_is_identified_by_its_absolute_path(pytester):
+    drive = pytester.mkdir("other-drive")
+    module = gate(drive).module
+    (drive / "test_far.py").write_text(f"""
+from pathlib import Path
+import pytest
+from pytest_tlaplus import Contract
+
+MODULE = Path({str(module)!r})
+
+@pytest.mark.tla(Contract(MODULE, ("visits",), config=MODULE.with_suffix(".cfg")))
+def test_far(tla):
+    tla.observe(visits=0)
+    tla.observe(visits=1)
+""")
+    pytester.makeconftest(OTHER_DRIVE)
+    result = pytester.runpytest_subprocess("-q", "--tla-report=far.json", "other-drive")
+    result.assert_outcomes(passed=1)
+    (node, record), = json.loads((pytester.path / "far.json").read_text())["evidence"].items()
+    assert node == f"{(drive / 'test_far.py').as_posix()}::test_far"
+    assert record["model"] == module.as_posix()
+    assert record["config"] == module.with_suffix(".cfg").as_posix()

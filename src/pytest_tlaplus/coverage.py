@@ -2,9 +2,11 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import _labels
 from ._evidence import controls, model_profile
+from ._graph import permitted
 from ._projection import Projection
-from ._tlc import ToolError, dump_graph
+from ._tools import ToolError
 from .contract import Contract, TraceMismatch, _evaluate
 
 
@@ -89,10 +91,11 @@ class Inventory:
 
     def report_evidence(self, run: dict, **options) -> dict:
         profile = dict(self.profile, model=self.profile["model_path"])
-        traces, excluded = controls(run, profile)
-        return dict(self.report(traces, **options), excluded=excluded)
+        traces, excluded, labels = controls(run, profile)
+        return dict(self.report(traces, labels_by_node=labels, **options), excluded=excluded)
 
-    def report(self, traces, *, guards=None, activations=None, required=None, mutations=()):
+    def report(self, traces, *, guards=None, activations=None, required=None, mutations=(),
+               labels_by_node=None):
         guards, activations = guards or {}, activations or {}
         required = dict(required or {})
         undefined = {}
@@ -116,12 +119,15 @@ class Inventory:
                     partial = PathWitness(path.states[:length], path.actions[:length - 1])
                     prefix = partial.targets(guards, {})
                     prefix["schedules"] = set()
-                candidates.setdefault(states[:length], []).append(prefix)
+                candidates.setdefault(states[:length], []).append((path.actions[:length - 1], prefix))
         if required.keys() - targets[0].keys():
             raise ValueError("Unknown coverage category")
         evidence = {}
         for node, history in histories.items():
-            matches = candidates.get(history, [])
+            allowed = _labels.resolve(self.profile.get("actions", {}),
+                                      (labels_by_node or {}).get(node), len(history))
+            matches = [targets for names, targets in candidates.get(history, [])
+                       if all(group is None or name in group for group, name in zip(allowed[1:], names))]
             if not matches and self.complete:
                 raise TraceMismatch(f"No bounded schedule explains {node}")
             evidence[node] = matches
@@ -149,19 +155,18 @@ class Inventory:
 def explore(contract: Contract, *, steps: int, limit: int = 10000, root: Path | None = None) -> Inventory:
     if steps < 1 or limit < 1:
         raise ValueError("Expected positive step and path limits")
-    projection = contract._projection()
+    contract._projection()
     with model_profile(contract, root or Path.cwd()) as profile:
-        graph = dump_graph(contract.module, contract.invariants, contract._settings)
+        graph = permitted(contract._graph(), frozenset(contract.invariants))
         profile["dependencies"] = graph.dependencies
-    for state in graph.states.values():
-        projection.state(state)
-    pending = [((key,), ()) for key in graph.initial]
+    states = {key: {**node.values, **node.row} for key, node in graph.nodes.items()}
+    pending = [((key,), ()) for key in sorted(graph.initial)]
     paths = []
     while pending and len(paths) < limit:
         keys, actions = pending.pop()
         next_edges = graph.edges.get(keys[-1], [])
         if len(actions) == steps or not next_edges:
-            paths.append(PathWitness(tuple(graph.states[key] for key in keys), actions))
+            paths.append(PathWitness(tuple(states[key] for key in keys), actions))
         else:
             for action, target in sorted(next_edges, reverse=True):
                 pending.append((keys + (target,), actions + (action,)))

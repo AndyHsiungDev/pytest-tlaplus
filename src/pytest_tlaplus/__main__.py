@@ -2,15 +2,19 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
 from importlib.metadata import entry_points
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from . import _tools
+from ._evidence import portable
 from ._models import Model, entries, project_file, sibling_config
 from ._projection import validate_identifiers
+from ._tools import ToolError
+
+_TIMEOUT = 15
 
 
 def _init(args, path):
@@ -34,7 +38,7 @@ def _init(args, path):
         raise ValueError(f"Supply an existing .cfg file with --config: {config}")
 
     def relative(file):
-        return json.dumps(Path(os.path.relpath(file, path.parent)).as_posix(), ensure_ascii=False)
+        return json.dumps(portable(file, path.parent), ensure_ascii=False)
 
     entry = f"[models.{name}]\nmodule = {relative(module)}\nconfig = {relative(config)}\n"
     original = path.read_bytes() if path.exists() else b""
@@ -45,19 +49,6 @@ def _init(args, path):
         with path.open("ab") as file:
             file.write(addition)
     print(entry, end="")
-
-
-def _java(work, *args, statuses=(0,)):
-    try:
-        result = subprocess.run(
-            ["java", f"-Djava.io.tmpdir={work}", *args], cwd=work, timeout=15,
-            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError(f"Install Java and check PATH: {exc}") from exc
-    if result.returncode not in statuses:
-        raise ValueError("Java failed. Check PATH and TLA2TOOLS_JAR for TLA+ tools 1.7.4")
-    return result.stdout
 
 
 def _environment(work):
@@ -71,59 +62,56 @@ def _environment(work):
     else:
         print("pytest plugin registered")
     try:
-        version = _java(work, "-version")
-        print(next((line for line in version.splitlines() if "version" in line.lower()), "Java found"))
-    except ValueError as exc:
+        version = _tools.java("-version", work=work, timeout=_TIMEOUT, operation="Java")
+        if version.returncode:
+            raise ToolError("Java failed. Check PATH")
+        print(next((line for line in version.stdout.splitlines() if "version" in line.lower()), "Java found"))
+    except ToolError as exc:
         print(exc)
         ready = False
-    jar = Path(os.environ.get("TLA2TOOLS_JAR", "")).resolve()
-    if not jar.is_file():
-        print("Set TLA2TOOLS_JAR to the absolute path of tla2tools.jar from TLA+ tools 1.7.4")
-        return None
-    if ready:
-        # TLC 2.19 exits with status 1 after printing its help banner.
-        version = _java(work, "-cp", str(jar), "tlc2.TLC", "-help", statuses=(0, 1))
-        if "Version 2.19 of 08 August 2024" not in version:
-            print("Unsupported TLC version. Set TLA2TOOLS_JAR to TLA+ tools 1.7.4")
-            return None
-        print("TLA+ tools 1.7.4 (TLC 2.19)")
-        return jar
-    return None
+    try:
+        _tools.jar()
+        if not ready:
+            return False
+        _tools.check_version(work=work, timeout=_TIMEOUT)
+    except ToolError as exc:
+        print(exc)
+        return False
+    print("TLA+ tools 1.7.4 (TLC 2.19)")
+    return True
 
 
-def _parse(jar, module, contract=None):
+def _parse(module, contract=None):
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         work = Path(directory)
-        target = module
+        name = module.stem
         if contract:
-            target = work / "PytestTrace.tla"
-            target.write_text(contract._wrapper(["TRUE", "TRUE"]))
-        output = _java(work, f"-DTLA-Library={module.parent}", "-cp", str(jar),
-                       "tla2sany.SANY", target.name, statuses=(0, 255))
-    if (f"Semantic processing of module {target.stem}" not in output
-            or "*** Errors:" in output or "*** Abort" in output):
-        details = [line.strip() for line in output.splitlines()
-                   if "Cannot find" in line or "Unknown operator" in line or "Could not find" in line]
-        raise ValueError("Check operator names, module syntax and sibling imports. " + " ".join(details))
+            from ._graph import view_source
+            name = "PytestTrace"
+            view = view_source(module, contract._settings, (), contract.fields, contract.invariants)
+            (work / f"{name}.tla").write_text(view.rsplit("====", 1)[0] +
+                                              f"PTinit == {contract._settings.init}\n"
+                                              f"PTnext == {contract._settings.next}\n====\n")
+        _tools.check_syntax(name, library=module.absolute().parent, work=work, timeout=_TIMEOUT)
 
 
 def _doctor(path):
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
-        jar = _environment(Path(directory))
+        environment = _environment(Path(directory))
     models = entries(path) if path.is_file() else {}
     if not models:
         raise ValueError(f"No models in {path}. Run pytest-tlaplus init --model PATH")
-    ready = jar is not None
+    ready = environment
     for name in models:
         try:
             model = Model.resolve(path, name, models)
-            if jar:
-                _parse(jar, model.module)
-        except ValueError as exc:
+            if environment:
+                _parse(model.module)
+        except (ValueError, ToolError) as exc:
             print(f"{name} standalone and trace unavailable. {exc}")
             ready = False
             continue
-        if not jar:
+        if not environment:
             print(f"{name} standalone and trace blocked by environment")
             continue
         print(f"{name} standalone ready")
@@ -131,8 +119,8 @@ def _doctor(path):
             print(f"{name} trace disabled. Add [models.{name}.trace] with fields")
             continue
         try:
-            _parse(jar, model.module, model.contract())
-        except ValueError as exc:
+            _parse(model.module, model.contract())
+        except (ValueError, ToolError) as exc:
             print(f"{name} trace unavailable. {exc}")
             ready = False
         else:

@@ -72,3 +72,23 @@ python -m twine check --strict dist/*
 The source archive includes the examples. The wheel installs the plugin.
 To smoke-test discovery, install the wheel in a fresh virtual environment
 and run the two-file [quickstart](docs/quickstart.md#run-your-first-trace-check) outside the checkout.
+
+
+Run `python -m pytest -n 2 -q -W error` with pytest-xdist installed, then
+check a clean environment without xdist. The distributed tests use the
+optional plugin. The serial checks must still work without it.
+
+Both archives should include `pytest_tlaplus/py.typed`. Install mypy as
+a development tool. Outside the source tree, save this as `consumer.py`.
+
+```python
+from pytest_tlaplus import Recorder
+
+def test_visit(tla: Recorder) -> None:
+    tla.observe(visits=0)
+    tla.observe("entered", visits=1)
+```
+
+Run `mypy --strict --python-executable /path/to/venv/bin/python consumer.py`
+against the environment containing the wheel. It should pass. Adding
+`tla.observe(visits=[])` to the function must produce an argument type error.

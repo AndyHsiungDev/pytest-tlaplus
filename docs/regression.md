@@ -37,6 +37,37 @@ the trace at the declared observation. A missed, skipped or surviving obligation
 fails the session. See [scenario and fault obligations](obligations.md)
 for the interface, selection rules and expected failures.
 
+## Reports and parallel runs
+
+```sh
+python -m pytest -n 2 --tla-explain --tla-report=run.json
+```
+
+Install pytest-xdist for `-n`. Workers check their observations locally.
+One controller combines the lifecycle results, compares generated inputs
+and writes the final report. Use a scheduler that runs each node once.
+A lost worker, conflicting model revision or duplicate execution such as
+`--dist=each` leaves affected verification unresolved. Evidence uses the
+original node IDs, including when xdist adds group suffixes.
+
+- `diagnostics` and `failures` contain ordered lists by node ID. Look for
+  the first rejection, changed fields and all distinct legal alternatives.
+  A failed application assertion includes its prefix check under `trace`.
+  `path_count` is an integer unless it exceeds Python’s decimal conversion
+  limit. In that case it is an exact hexadecimal string starting with `0x`.
+- `--tla-explain` shows possible and required actions, hidden values and
+  an example witness. A hidden choice is a model inference. Reports can
+  contain application data even on failures. Restrict access to artifacts.
+- `action_coverage` groups profiles by revision, fields, rules and action map.
+  Only passing controls give credit. An observed action occurs on every
+  matching history, possibly at different steps. A possible action occurs
+  on some histories. Missing actions were never seen. An unavailable graph
+  leaves coverage unresolved. An incomplete run has partial coverage.
+- `obligations`, `verified`, `required` and `complete` show the
+  [session result](obligations.md#selection-and-reporting). Only trusted,
+  passing controls and challenges enter `evidence`. Keep the exit status
+  alongside the counts.
+
 ## Observe transaction boundaries
 
 Compare [Django](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/test_django_recovery.py) and
@@ -160,10 +191,11 @@ assert coverage["schedules"]["observed"] == {
 assert len(coverage["excluded"]) == 2
 ```
 
-Pass the complete decoded report to `report_evidence`. A failed run or
-missing report envelope raises `ValueError`. Each eligible control must
+Pass the complete decoded report to `report_evidence`. The importer raises
+`ValueError` for a failed run, an explicitly incomplete run or a missing report envelope. Each eligible control must
 match the inventory's relative model path, SHA-256 of the model bytes,
-local imports, ordered fields and invariants. Only matching healthy rows
+local imports, ordered fields, invariants and action declarations. The inventory
+reapplies incoming labels to matching paths. Only matching healthy rows
 go through the usual bounded path checks. A stale model can have identical
 observations and still leave a missing schedule. Inspect `excluded` for the
 reason each node was skipped, including fault runs and older records that
@@ -234,7 +266,9 @@ and drops its observations and writer paths before the next example.
 For fault challenges, use the same examples for the control and every
 fault. Explicit `@example` cases with `phases=[Phase.explicit]` give
 reproducible pairings. The plugin compares the generated arguments and
-their multiplicities in memory. Use scalar values, lists, tuples or
+their multiplicities using typed digests with a fresh session key. The
+pairing payload omits the raw arguments. The key and digests stay out of
+reports. Use scalar values, lists, tuples or
 dictionaries for paired inputs. Different draws or filters can fail this
 gate even when both pytest calls pass individually.
 
@@ -299,3 +333,10 @@ TLC checks every replay. [The solver comparison](bounded-search.md#reproducing-t
 uses optional Apalache and Z3 to generate candidate orders. Both found the
 same two orders as direct enumeration. You can replay the
 [saved failure](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/replay.json) without installing either solver.
+
+
+For labeled evidence, mirror the trace action map under
+`[contracts.<name>.actions]` in the committed inventory. Git assessment checks
+the profile, labels and case classification. It trusts the recorded verdict
+and does not replay the graph. Legacy unlabeled reports remain usable for
+matching profiles without actions.

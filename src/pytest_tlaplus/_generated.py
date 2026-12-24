@@ -1,5 +1,6 @@
 """Scope pytest's recorder to each invocation of a Hypothesis test body."""
 
+import hmac
 from collections import Counter
 from contextlib import contextmanager
 from functools import wraps
@@ -23,8 +24,19 @@ def _key(value):
     raise ValueError(f"Cannot pair generated fault inputs of type {kind.__name__}")
 
 
+def input_digest(key: bytes, arguments: dict) -> str:
+    """
+    Identifies the inputs of one example, so that workers can pair control and fault
+    examples without exchanging the values.
+
+    Raises
+        ValueError: an argument is not a supported built-in value.
+    """
+    return hmac.digest(key, repr(_key(arguments)).encode("utf8"), "sha256").hex()
+
+
 @contextmanager
-def examples(item, recorder, check, *, pair):
+def examples(item, recorder, check, *, pair, session_key, on_error):
     handle = item.obj.hypothesis
     original = handle.inner_test
     if recorder is None or not recorder.empty:
@@ -40,9 +52,9 @@ def examples(item, recorder, check, *, pair):
         key = None
         if pair:
             arguments = parameters.bind(*args, **kwargs).arguments
-            key = _key({k: v for k, v in arguments.items()
+            key = input_digest(session_key, {k: v for k, v in arguments.items()
                         if k not in item.funcargs and (item.instance is None or v is not item.instance)})
-        with recorder.execution(check):
+        with recorder.execution(check, on_error=on_error):
             result = original(*args, **kwargs)
         inputs[key] += 1
         return result

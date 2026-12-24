@@ -1,4 +1,5 @@
-import os
+"""Interpret complete TLC runs. A result that is not fully understood is a ToolError."""
+
 import re
 import subprocess
 from collections.abc import Iterator
@@ -8,13 +9,20 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import timing
+from . import _tools, timing
 from ._config import TraceConfig
-from ._projection import Scalar
+from ._tools import ToolError
 
 
-class ToolError(RuntimeError):
-    pass
+def _snapshot(module: Path) -> dict[Path, int]:
+    library = module.parent.resolve()
+    try:
+        return {
+            library / path.name: path.stat().st_ctime_ns
+            for path in library.glob("*.tla") if path.is_file()
+        }
+    except OSError as exc:
+        raise ToolError(f"Cannot check model revisions: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -30,11 +38,11 @@ class Search:
 
 def _read_search(
     result: subprocess.CompletedProcess, invariant: str | None, dependencies: dict[str, str],
-    *, violation: str | None = None,
+    *, violation: str | None = None, workers: int = 1,
 ) -> Search:
     output = result.stdout
     lines = output.splitlines()
-    invalid = ToolError(f"Unexpected TLC result (exit {result.returncode})\n{output}")
+    invalid = ToolError(f"Unexpected TLC result (exit {result.returncode})", transcript=output)
 
     def summary(pattern):
         matches = re.findall(pattern, output, re.M)
@@ -78,7 +86,10 @@ def _read_search(
             violation or f"Error: Invariant {invariant} is violated.",
             "Error: The behavior up to this point is:",
         ]
-        if completed or errors != expected or not initial or len(states) < 2 or depth != len(states):
+        if completed or errors != expected or not initial or len(states) < 2:
+            raise invalid
+        # Other workers can finish a deeper level before TLC stops for the violation.
+        if depth < len(states) or (workers == 1 and depth != len(states)):
             raise invalid
         for index, state in enumerate(states, start=1):
             assignment = re.search(r"^(?:/\\ )?\w+ = .+", state, re.M)
@@ -93,7 +104,7 @@ class PropertyViolation(AssertionError):
     """A standalone counterexample, independent of application observations."""
 
 
-def _standalone_failure(result: subprocess.CompletedProcess, config: Path):
+def _standalone_failure(result: subprocess.CompletedProcess, config: Path, workers: int):
     output = result.stdout
     errors = [line for line in output.splitlines() if line.startswith("Error:")]
     complete = re.search(r"^Finished in .+ at \([^)]+\)\s*\Z", output, re.M)
@@ -117,14 +128,14 @@ def _standalone_failure(result: subprocess.CompletedProcess, config: Path):
         if (result.returncode == 11 and heading == "Deadlock reached.") or (
             result.returncode == 12 and re.fullmatch(r"Invariant \w+ is violated\.", heading)
         ):
-            search = _read_search(result, None, {}, violation=first)
+            search = _read_search(result, None, {}, violation=first, workers=workers)
             states = "".join(f"State {state}" for state in search.counterexample)
             raise PropertyViolation(f"{heading}\n{states.rstrip()}")
     raise ToolError(f"Unresolved standalone check (exit {result.returncode}). "
-                    f"Check the model and configuration with TLC.\n{output}")
+                    "Check the model and configuration with TLC", transcript=output)
 
 
-def standalone(module: Path, config: Path) -> Search:
+def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int = 1) -> Search:
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         work = Path(directory)
         try:
@@ -132,7 +143,8 @@ def standalone(module: Path, config: Path) -> Search:
             (work / f"{module.stem}.cfg").write_bytes(config.read_bytes())
         except OSError as exc:
             raise ToolError(f"Cannot stage model and configuration: {exc}") from exc
-        search = _run(module, work, module.stem, None, standalone=True)
+        search = _run(module, work, module.stem, None, standalone=True,
+                      timeout=timeout, workers=workers)
         if not search.initial:
             raise ToolError("Model has no initial states")
         return search
@@ -140,45 +152,23 @@ def standalone(module: Path, config: Path) -> Search:
 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
-    standalone: bool = False,
+    standalone: bool = False, timeout: float = 30, workers: int = 1,
+    revisions: dict[Path, int] | None = None,
 ) -> Search:
-    jar = os.environ.get("TLA2TOOLS_JAR")
-    if not jar or not Path(jar).is_file():
-        raise ToolError("Set TLA2TOOLS_JAR to the path of tla2tools.jar from TLA+ tools 1.7.4")
-    command = [
-        "java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}",
-        f"-DTLA-Library={module.absolute().parent}",
-        "-cp", str(Path(jar).resolve()), "tlc2.TLC",
-        "-workers", "1", *([] if standalone else ["-deadlock"]), *options, name,
-    ]
-    try:
-        library = module.parent.resolve()
-        siblings = {
-            library / path.name: path.stat().st_ctime_ns
-            for path in module.parent.glob("*.tla")
-            if path != module and path.is_file()
-        }
-        runs = timing._runs.get()
-        if runs is None:
-            result = subprocess.run(
-                command, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, timeout=30,
-            )
-        else:
-            result, measurement = timing._timed_run(command, cwd=work, timeout=30)
-    except FileNotFoundError as exc:
-        raise ToolError("Install Java and put java on PATH") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise ToolError("TLC timed out after 30 seconds. Check the model bounds and search size.") from exc
-    except (OSError, UnicodeError) as exc:
-        raise ToolError(f"Could not run TLC: {exc}") from exc
-    dependencies = _dependencies(result.stdout, module, work, name, siblings)
+    if revisions is None:
+        revisions = _snapshot(module)
+    result, measurement = _tools.tlc(
+        name, *([] if standalone else ["-deadlock"]), *options,
+        library=module.absolute().parent, work=work, timeout=timeout, workers=workers,
+    )
+    dependencies = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
-        _standalone_failure(result, work / f"{name}.cfg")
+        _standalone_failure(result, work / f"{name}.cfg", workers)
     search = _read_search(result, invariant, dependencies)
+    runs = timing._runs.get()
     if runs is not None:
         if measurement is None:
-            raise ToolError(f"Missing or inconsistent TLC timing data\n{result.stdout}")
+            raise ToolError("Missing or inconsistent TLC timing data", transcript=result.stdout)
         runs.append(measurement)
     return search
 
@@ -188,7 +178,7 @@ def _dependencies(output, module, work, name, siblings):
     parsed_modules = {Path(path).stem for path in parsed_files}
     processed = set(re.findall(r"^Semantic processing of module (\w+)$", output, re.M))
     if not {name, module.stem} <= parsed_modules or parsed_modules != processed:
-        raise ToolError(f"Incomplete TLC module evidence\n{output}")
+        raise ToolError("Incomplete TLC module evidence", transcript=output)
 
     dependencies = {}
     workspace = work.resolve()
@@ -196,7 +186,7 @@ def _dependencies(output, module, work, name, siblings):
     for parsed in parsed_files:
         path = Path(parsed)
         path = path.parent.resolve() / path.name
-        if path.parent == workspace or path == library / module.name:
+        if path.parent == workspace:
             continue
         if path not in siblings:
             raise ToolError(f"Unexpected imported module: {path}")
@@ -206,33 +196,9 @@ def _dependencies(output, module, work, name, siblings):
                 raise ToolError(f"Imported module changed during verification: {path}")
         except OSError as exc:
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
-        dependencies[path.name] = sha256(content).hexdigest()
+        if path != library / module.name:
+            dependencies[path.name] = sha256(content).hexdigest()
     return dependencies
-
-
-def first_mismatch(
-    module: Path, wrapper: str, sample_count: int, constants: str
-) -> tuple[int | None, dict[str, str]]:
-    with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
-        work = Path(directory)
-        (work / "PytestTrace.tla").write_text(wrapper)
-        (work / "PytestTrace.cfg").write_text(
-            "INIT PTinit\nNEXT PTnext\nINVARIANT PTincomplete\n" + constants
-        )
-        search = _run(module, work, "PytestTrace", "PTincomplete")
-    # Reaching the last sample falsifies PTincomplete and witnesses a full path.
-    if search.counterexample:
-        if len(search.counterexample) != sample_count:
-            raise ToolError("Incomplete TLC trace witness")
-        for index, state in enumerate(search.counterexample, start=1):
-            indices = re.findall(r"^(?:/\\ )?PTindex = (\d+)$", state, re.M)
-            if indices != [str(index)]:
-                raise ToolError(f"Invalid TLC trace index at observation {index}")
-        return None, search.dependencies
-    if search.depth >= sample_count:
-        raise ToolError("Complete search contradicts the missing trace witness")
-    # TLC reports depth one even when no initial state matches.
-    return (search.depth + 1 if search.initial else 1), search.dependencies
 
 
 @contextmanager
@@ -251,81 +217,9 @@ def _model_workspace(
         yield work
 
 
-def violates(module: Path, invariant: str, settings: TraceConfig) -> bool:
+def violates(module: Path, invariant: str, settings: TraceConfig, *, timeout: float = 30) -> bool:
     with _model_workspace(module, (invariant,), settings) as work:
-        search = _run(module, work, module.stem, invariant)
+        search = _run(module, work, module.stem, invariant, timeout=timeout)
     if not search.initial:
         raise ToolError("Model has no initial states")
     return bool(search.counterexample)
-
-
-@dataclass(frozen=True)
-class Graph:
-    states: dict[str, dict[str, Scalar]]
-    edges: dict[str, list[tuple[str, str]]]
-    initial: list[str]
-    dependencies: dict[str, str]
-
-
-def _state(label: str) -> dict[str, Scalar]:
-    row = {}
-    # TLC omits the conjunction prefix for a single variable.
-    prefix = r"/\\ "
-    assignments = [label]
-    if label.startswith(prefix):
-        assignments = label.removeprefix(prefix).split(r"\n" + prefix)
-    for assignment in assignments:
-        match = re.fullmatch(r'(\w+) = (TRUE|FALSE|-?\d+|\\"[^"\\]*\\")', assignment)
-        if not match:
-            raise ToolError(f"Unsupported TLC state: {label}")
-        field, value = match.groups()
-        if field in row:
-            raise ToolError(f"Duplicate field in TLC state: {field}")
-        if value.startswith("\\"):
-            row[field] = value[2:-2]
-        elif value in ("TRUE", "FALSE"):
-            row[field] = value == "TRUE"
-        else:
-            row[field] = int(value)
-    return row
-
-
-def _decode_graph(search: Search, lines: list[str]) -> Graph:
-    if not search.initial or lines[:1] != ["strict digraph DiskGraph {"] or lines[-2:] != ["}", "}"]:
-        raise ToolError("Incomplete TLC graph")
-    states, edges, initial = {}, {}, []
-    for line in lines:
-        node = re.fullmatch(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?', line)
-        edge = re.fullmatch(r'(-?\d+) -> (-?\d+) \[label="(\w+)",.*\];', line)
-        if node:
-            key, label, start = node.groups()
-            if key in states:
-                raise ToolError(f"Duplicate TLC state: {key}")
-            states[key] = _state(label)
-            if start:
-                initial.append(key)
-        elif edge:
-            source, target, action = edge.groups()
-            edges.setdefault(source, []).append((action, target))
-        elif "->" in line or "[label=" in line:
-            raise ToolError(f"Unsupported TLC graph entry: {line}")
-    size = search.generated_initial + sum(map(len, edges.values()))
-    if (len(initial), size, len(states)) != (search.initial, search.generated, search.distinct):
-        raise ToolError("Incomplete graph or missing action labels")
-    for source, outgoing in edges.items():
-        if source not in states:
-            raise ToolError(f"Unknown TLC edge source: {source}")
-        for _, target in outgoing:
-            if target not in states:
-                raise ToolError(f"Unknown TLC edge target: {target}")
-    return Graph(states, edges, initial, search.dependencies)
-
-
-def dump_graph(module: Path, invariants: tuple[str, ...], settings: TraceConfig) -> Graph:
-    with _model_workspace(module, invariants, settings) as work:
-        search = _run(module, work, module.stem, None, "-dump", "dot,actionlabels", "graph.dot")
-        try:
-            graph = (work / "graph.dot").read_text().splitlines()
-        except (OSError, UnicodeError) as exc:
-            raise ToolError(f"Cannot read TLC graph: {exc}") from exc
-    return _decode_graph(search, graph)

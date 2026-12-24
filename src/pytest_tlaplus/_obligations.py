@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
+from ._evidence import portable
 from .contract import Contract, Scenario
 
 
@@ -34,31 +35,47 @@ def parametrize(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize("tla_fault", variants, ids=[fault or "control" for fault in variants])
 
 
-def reject_distributed_scenario(item: pytest.Item) -> None:
-    """Fail an unsupported scenario before its fixtures run, not during collection."""
-    if (
-        hasattr(item.config, "workerinput")
-        and _declaration(item.get_closest_marker("tla")) is not None
-    ):
-        pytest.fail("TLA+ scenario obligations require a single pytest process", pytrace=False)
-
-
 @dataclass
 class Case:
     contract: Contract
     scenario: str
     fault: str | None
+    nodeid: str | None = None
+
+
+def _cases(contract: Contract, scenario: Scenario) -> dict[str | None, Case]:
+    return {fault: Case(contract, scenario.name, fault) for fault in _variants(scenario)}
+
+
+@dataclass(frozen=True)
+class Identity:
     nodeid: str
-    witnessed: bool = False
-    inputs: Counter | None = None
-
-    @property
-    def label(self) -> str:
-        return f"{self.contract.module.stem} / {self.scenario} / {self.fault or 'control'}"
+    evidence_key: str
 
 
-def _cases(contract: Contract, scenario: Scenario, nodeid: str) -> dict[str | None, Case]:
-    return {fault: Case(contract, scenario.name, fault, nodeid) for fault in _variants(scenario)}
+_identity = pytest.StashKey[Identity]()
+
+
+def identify(item: pytest.Item) -> Identity:
+    if _identity not in item.stash:
+        root = item.config.invocation_params.dir
+        path = portable(item.path, root)
+        _, sep, suffix = item.nodeid.partition("::")
+        item.stash[_identity] = Identity(item.nodeid, path + sep + suffix)
+    return item.stash[_identity]
+
+
+def tracked(item: pytest.Item) -> bool:
+    return bool(item.get_closest_marker("tla") or item.config.getoption("tla_model_check"))
+
+
+def capture(items: Iterable[pytest.Item]) -> None:
+    """
+    Keeps the original node IDs, because a scheduler can append grouping suffixes later.
+    """
+    for item in items:
+        if tracked(item):
+            identify(item)
 
 
 _case = pytest.StashKey[Case]()
@@ -84,14 +101,14 @@ def bind(items: Iterable[pytest.Item]) -> None:
         group = (id(contract), scenario.name, positions[variant])
         positions[variant] += 1
         if group not in groups:
-            groups[group] = _cases(contract, scenario, item.nodeid)
+            groups[group] = _cases(contract, scenario)
         siblings = groups[group]
-        siblings[fault].nodeid = item.nodeid
+        siblings[fault].nodeid = identify(item).nodeid
         item.stash[_case] = siblings[fault]
         item.stash[_siblings] = siblings
 
 
-def required(items: Iterable[pytest.Item]) -> list[Case]:
+def required(items: Iterable[pytest.Item]) -> list[list[Case]]:
     """Selecting one variant activates its siblings and the contract's scenarios."""
     contracts = {}
     selected = set()
@@ -105,11 +122,11 @@ def required(items: Iterable[pytest.Item]) -> list[Case]:
         siblings = item.stash[_siblings]
         groups[id(siblings)] = siblings
 
-    result = [entry for siblings in groups.values() for entry in siblings.values()]
+    result = [list(siblings.values()) for siblings in groups.values()]
     for identity, contract in contracts.items():
         for scenario in contract.scenarios:
             if (identity, scenario.name) not in selected:
-                result.extend(_cases(contract, scenario, "no selected test").values())
+                result.append(list(_cases(contract, scenario).values()))
     return result
 
 
@@ -126,10 +143,3 @@ def case_for(item: pytest.Function, marker: pytest.Mark, contract: Contract) -> 
     ):
         pytest.fail("TLA+ scenario or fault changed after collection", pytrace=False)
     return bound
-
-
-def pair_inputs(item: pytest.Function, inputs: Counter) -> None:
-    for sibling in item.stash[_siblings].values():
-        if sibling.witnessed and sibling.inputs != inputs:
-            pytest.fail("Control and fault covered different generated inputs", pytrace=False)
-    item.stash[_case].inputs = inputs

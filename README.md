@@ -112,7 +112,24 @@ application. To write a first model, follow the
 [Regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) ·
 [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
+## Inspect a run
+
+```sh
+python -m pytest --tla-explain --tla-report=traces.json
+```
+
+Failures show the first unmatched observation and legal alternatives.
+Use `--tla-explain` to inspect a compatible path, hidden choices and actions
+that no passing control exercised. Reports include failed traces and can
+contain sensitive application data. Hidden model values and raw TLC output
+require explicit explanation. The optional pytest-xdist plugin can split scenarios across workers.
+
 ## Limitations
+
+Trace checks require a **finite, enumerable reachable state space**.
+Bound counters, queues and identifiers in TLA+ or a wrapper. Existing
+unbounded models need this change even for short traces. Cycles are fine.
+Choose bounds that still allow the behavior you want to detect.
 
 A passing trace means one model path explains the recorded observations.
 Untested inputs, other schedules, and unobserved effects are outside that result.
