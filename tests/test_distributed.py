@@ -8,7 +8,7 @@ import pytest
 from tests import test_impact
 from tests.test_obligations import EXAMPLES
 
-pytest.importorskip("xdist")
+XDIST = tuple(map(int, pytest.importorskip("xdist").__version__.split(".")[:2]))
 pytest_plugins = ["pytester"]
 
 
@@ -82,12 +82,12 @@ def pytest_configure(config):
         assert len(logs) == 3
         if options == ["-n2"]:
             assert len(workers) == 2
-        # xdist 3.8 writes _nodeid, ignored by pytest 9.2's structured IDs.
-        # Wherever the scheduler applied its suffix, it must stay off the evidence keys.
-        elif any(node.endswith("@audit") for _, node in logs):
+        # xdist 3.8 groups by a suffix on _nodeid, which pytest 9.2 ignores. Later releases
+        # send the group separately. The suffix must stay off the evidence keys.
+        elif XDIST >= (3, 9):
+            assert len(workers) == 1 and not any(node.endswith("@audit") for _, node in logs)
+        elif pytest.version_tuple < (9, 2):
             assert len(workers) == 1 and all(node.endswith("@audit") for _, node in logs)
-        else:
-            assert pytest.version_tuple >= (9, 2)
 
 
 def test_distributed_selection_and_missing_tool_skip(run, pytester, monkeypatch):
