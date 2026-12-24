@@ -4,8 +4,8 @@ __pycache__/
 .pytest_cache/
 .coverage*
 coverage.xml
-build/
-dist/
+/build/
+/dist/
 /site/
 
 # TLC output
@@ -17,7 +17,7 @@ states/
 /AGENTS.md
 /CLAUDE.md
 
-# Copied from https://github.com/HypothesisWorks/hypothesis/blob/master/.gitignore
+# Based on https://github.com/HypothesisWorks/hypothesis/blob/master/.gitignore
 
 # mypyc
 
@@ -33,20 +33,7 @@ states/
 .hypothesis
 .vscode/
 CLAUDE.local.md
-uv.lock
-
-# whitelist .claude files, rather than blacklist. Some local claude files
-# (skills, agents) have to live in .claude - as opposed to eg CLAUDE.local.md,
-# which we gitignore at the top level.
-.claude/*
-!.claude/CLAUDE.md
-!.claude/commands/
-.claude/commands/*
-!.claude/commands/hypothesis.md
-!.claude/skills/
-.claude/skills/*
-!.claude/skills/porting/
-!.claude/skills/porting/SKILL.md
+.claude/
 
 # generic build components
 
@@ -77,8 +64,6 @@ _build
 .coverage.*
 .pypirc
 htmlcov
-build
-dist
 .doctrees/
 .v*/
 .mypy_caches
