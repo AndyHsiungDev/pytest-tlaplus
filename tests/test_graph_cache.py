@@ -2,11 +2,13 @@
 
 import os
 import pickle
+import shutil
 from collections import Counter
 
 import pytest
 
-from pytest_tlaplus import Contract, TraceMismatch, _diagnostics, _graph, _tools
+from examples.test_decision_audit import approval
+from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _graph, _tools
 from pytest_tlaplus._graph import GraphCache, caching
 from pytest_tlaplus._recorder import Recording
 from pytest_tlaplus import _tlc
@@ -14,6 +16,7 @@ from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
 from tests.gate import gate
 from tests.test_diagnostics import GATE
+from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
 
 pytest_plugins = ["pytester"]
 OBSERVE = GATE + """
@@ -349,3 +352,64 @@ def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
             contract.check([{"visits": 0}, {"visits": 1}])
     finally:
         unrelated.chmod(0o644)
+
+
+@pytest.mark.parametrize(("event", "message"), [
+    ("appears", "Cannot find source file for module Approval"),
+    ("changes", "Imported module changed during verification"),
+    ("is restored", "Imported module changed during verification"),
+    ("disappears", "Cannot read imported module"),
+    ("shadows a standard module", "Unexpected imported module"),
+])
+def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeypatch, event, message):
+    module = tmp_path / "Public.tla"
+    module.write_text("---- MODULE Public ----\nEXTENDS Approval, Naturals\n====\n")
+    imported = tmp_path / "Approval.tla"
+    source = approval.module.read_text()
+    if event == "appears":
+        wrap_tlc(monkeypatch, before=lambda: imported.write_text(source))
+    else:
+        imported.write_text(source)
+        move = {
+            "changes": lambda: imported.write_text(source + "\n"),
+            "is restored": lambda: imported.write_text(source),
+            "disappears": imported.unlink,
+            "shadows a standard module": lambda: (tmp_path / "Naturals.tla").write_text("broken"),
+        }[event]
+        wrap_tlc(monkeypatch, after=lambda result, work: move())
+    with caching(GraphCache()), pytest.raises(ToolError, match=message):
+        Contract(module, ("status", "decided")).check([PENDING, APPROVED])
+
+
+def test_a_linked_module_is_checked_under_its_own_name(tmp_path):
+    contract = gate(tmp_path)
+    alias = tmp_path / "Alias.tla"
+    alias.symlink_to(contract.module)
+    rows = [{"visits": 0}, {"visits": 1}]
+    with pytest.raises(ToolError) as fresh:
+        Contract(alias, ("visits",), config=contract.config).check(rows)
+    with caching(GraphCache()):
+        contract.check(rows)
+        with pytest.raises(ToolError) as cached:
+            Contract(alias, ("visits",), config=contract.config).check(rows)
+    assert str(cached.value) == str(fresh.value)
+    assert "pytest-tlaplus-" not in str(cached.value) + cached.value.transcript
+
+
+def test_a_model_directory_that_is_relinked_earns_no_verdict(tmp_path, monkeypatch):
+    real, other = tmp_path / "real", tmp_path / "other"
+    real.mkdir()
+    contract = gate(real)
+    shutil.copytree(real, other)
+    link = tmp_path / "model"
+    link.symlink_to(real)
+    linked = Contract(link / "Gate.tla", ("visits",), config=link / "Gate.cfg")
+
+    def relink():
+        link.unlink()
+        link.symlink_to(other)
+
+    wrap_tlc(monkeypatch, after=lambda result, work: relink())
+    with caching(GraphCache()), pytest.raises(ToolError, match="directory changed"):
+        linked.check([{"visits": 0}, {"visits": 1}])
+    assert contract.module.exists()

@@ -21,11 +21,6 @@ checks the exported states, initial choices, action labels, edges and search
 summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
 
-SANY and TLC read a copy of the model's directory taken when the build starts,
-so the graph comes from exactly that text. After TLC finishes, every module it
-read must still hold the same text in the model's directory, or the check
-gives a `ToolError` instead of a verdict.
-
 Within one pytest session, marked tests reuse a graph that TLC has already
 built for the same inputs:
 
@@ -34,8 +29,12 @@ built for the same inputs:
 - the TLA+ tools jar and the Java executable
 - `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`
 
-Failed builds are never reused, and a shared graph is read-only. TLC runs for
-every check when:
+To build a graph that later tests can reuse, SANY and TLC read a copy of the
+model's `.tla` files, so the graph comes from exactly the text in its key. Like
+a build in place, the check then gives a `ToolError` instead of a verdict if a
+module that TLC read changed during the run, or if a module appeared that TLC
+would have read instead. Failed builds are never reused, and a shared graph is
+read-only. TLC runs in place for every check when:
 
 - the model directory, a field or a predicate uses `RandomElement`, `TLCGet`,
   `TLCSet`, `JavaTime` or a similar operator, because the graph can differ between runs

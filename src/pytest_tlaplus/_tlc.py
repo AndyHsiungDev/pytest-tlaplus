@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +34,8 @@ class Search:
     distinct: int
     counterexample: tuple[str, ...]
     dependencies: dict[str, str]
+    # Every module TLC parsed, including standard ones from the jar.
+    modules: frozenset[str] = frozenset()
 
 
 def _read_search(
@@ -165,6 +167,8 @@ def _run(
     if standalone and result.returncode:
         _standalone_failure(result, work / f"{name}.cfg", workers)
     search = _read_search(result, invariant, dependencies)
+    parsed = re.findall(r"^Parsing file (.+)$", result.stdout, re.M)
+    search = replace(search, modules=frozenset(Path(path).stem for path in parsed))
     runs = timing._runs.get()
     if runs is not None:
         if measurement is None:

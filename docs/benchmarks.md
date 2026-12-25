@@ -77,8 +77,8 @@ finishes short runs sooner and keeps xdist workers from competing for C2
 compiler threads.
 
 Each column adds one change, on the same machine. The last column adds the
-safety checks that the final cache keeps: builds from a copy of the model's
-directory, Java overrides and JVM options in the key, and read-only graphs. Every run passed all of its tests.
+safety checks that the final cache keeps: reusable builds from a copy of the
+model's modules, Java overrides and JVM options in the key, and read-only graphs. Every run passed all of its tests.
 Each figure is the median of two runs.
 
 | Large profile | Baseline | Graph reuse | Prompt TLC exit | C1 graph builds | Final |

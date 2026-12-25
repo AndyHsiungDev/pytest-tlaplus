@@ -113,8 +113,7 @@ def test_java_that_cannot_start_is_a_tool_error(tmp_path, monkeypatch, java, mes
 
 
 @pytest.mark.parametrize(("event", "message"), [
-    # TLC reads a copy taken before the run, which lacks the new module.
-    ("appears", "Cannot find source file for module Approval"),
+    ("appears", "Unexpected imported module"),
     ("changes", "changed during verification"),
     ("disappears", "Cannot read imported module"),
 ])
