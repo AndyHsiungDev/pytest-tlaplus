@@ -1,9 +1,12 @@
+graft benchmarks
 graft examples
+graft tests
 include pytest-tlaplus.toml
+prune benchmarks/.pytest_cache
 prune examples/states
 prune examples/.hypothesis
 global-exclude *_TTrace_* *.py[cod]
-include CONTRIBUTING.md CONTEXT.md tests/__init__.py
+include CONTRIBUTING.md CONTEXT.md
 recursive-include docs *.md *.mmd *.png
 prune docs/superpowers
 graft skills

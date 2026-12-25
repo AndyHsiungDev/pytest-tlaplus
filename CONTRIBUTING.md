@@ -37,6 +37,11 @@ The [example guide](examples/README.md) explains the framework fixtures.
 For a checker failure, start with the [verdict guide](docs/runtime.md).
 See the [implementation plan](docs/implementation-plan.md) for design context.
 
+## Measure performance
+
+For a performance change, [compare both revisions](benchmarks/README.md#compare-two-revisions)
+with the benchmarks and put the table in the pull request.
+
 ## Preview the documentation
 
 From the repository root in your virtual environment, run
