@@ -21,6 +21,16 @@ checks the exported states, initial choices, action labels, edges and search
 summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
 
+Within one pytest session, marked tests reuse a graph that TLC has already
+built for the same inputs: the module path, the contents of every `.tla` file
+in its directory, the configuration, fields, required predicates, the TLA+
+tools jar and the Java executable. Editing a model during the session builds
+a new graph. Failed builds are never reused. A model directory that uses
+`RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or similar operators runs TLC
+for every check, because its graph can differ between runs. Each xdist worker
+keeps its own graphs. Calls to `Contract.check` outside a marked test always
+run TLC. The [benchmarks](benchmarks.md) show the effect.
+
 Start with the initial states. For each later sample, take one outgoing
 edge from a surviving state. Filter by the observed values, any incoming
 action label and then the required predicates. The first empty set identifies

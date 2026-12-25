@@ -62,7 +62,7 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
         node = graph.nodes[target]
         if not node.failed & required:
             key = action, json.dumps(node.row, sort_keys=True)
-            alternatives[key] = dict(action=action, row=node.row)
+            alternatives[key] = dict(action=action, row=dict(node.row))
 
     failures = []
     universal = required if selected else frozenset()
@@ -70,7 +70,7 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
         node = graph.nodes[target]
         failed = node.failed & required
         universal &= failed
-        failures.append(dict(action=action, row=node.row, failed=sorted(failed)))
+        failures.append(dict(action=action, row=dict(node.row), failed=sorted(failed)))
 
     details = dict(
         observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None,

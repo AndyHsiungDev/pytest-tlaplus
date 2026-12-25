@@ -2,8 +2,14 @@
 
 import json
 import re
-from collections import defaultdict
+import shutil
+import threading
+from collections import OrderedDict, defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
@@ -20,6 +26,11 @@ class Node:
     values: dict[str, Scalar | dict[str, str]]
     row: dict[str, Scalar]
     failed: frozenset[str]
+
+    def copy_values(self) -> dict[str, Scalar | dict[str, str]]:
+        """Returns the values in a form that cannot change a graph that tests share."""
+        return {name: dict(value) if isinstance(value, dict) else value
+                for name, value in self.values.items()}
 
 
 @dataclass(frozen=True)
@@ -232,12 +243,104 @@ def _decode(
     return graph
 
 
+# A model that reads the clock, randomness or TLC registers can explore differently on
+# every run, so each check keeps its own TLC run.
+_RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
+                      rb"|TLCGet|TLCSet|JavaTime|IOExec|IOEnv)\b")
+
+
+class GraphCache:
+    """
+    Graphs that one pytest session has built, keyed by every input that shapes them.
+    The least recently used graph goes first once `capacity` is reached.
+    """
+
+    def __init__(self, capacity: int = 16):
+        self.capacity = capacity
+        self._graphs: OrderedDict[tuple, Graph] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple) -> Graph | None:
+        with self._lock:
+            graph = self._graphs.get(key)
+            if graph is not None:
+                self._graphs.move_to_end(key)
+            return graph
+
+    def put(self, key: tuple, graph: Graph) -> None:
+        with self._lock:
+            self._graphs[key] = graph
+            self._graphs.move_to_end(key)
+            while len(self._graphs) > self.capacity:
+                self._graphs.popitem(last=False)
+
+
+_cache = ContextVar[GraphCache | None]("graph_cache", default=None)
+
+
+@contextmanager
+def caching(cache: GraphCache) -> Iterator[None]:
+    """Lets graph loads in this context reuse and fill `cache`."""
+    token = _cache.set(cache)
+    try:
+        yield
+    finally:
+        _cache.reset(token)
+
+
+def _identity(
+    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+) -> tuple | None:
+    """
+    Names the graph that TLC would build now. Returns None when the graph may differ
+    between runs or the tools are absent, so the caller runs TLC and reports any error.
+
+    Raises
+        ToolError: a model file or the jar cannot be read.
+    """
+    java = shutil.which("java")
+    if java is None:
+        return None
+    jar = Path(_tools.jar())
+    library = module.absolute().parent.resolve()
+    sources = []
+    try:
+        # TLC can import any sibling module, including one created after the last build.
+        for path in sorted(library.glob("*.tla")):
+            if not path.is_file():
+                continue
+            content = path.read_bytes()
+            if _RUNTIME.search(content):
+                return None
+            sources.append((path.name, sha256(content).hexdigest()))
+        tool = jar.stat()
+    except OSError as exc:
+        raise ToolError(f"Cannot check model revisions: {exc}") from exc
+    return (library / module.name, tuple(sources), settings, fields, rules,
+            jar, tool.st_ino, tool.st_size, tool.st_mtime_ns, java)
+
+
 def load(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
     *, timeout: float = 30,
 ) -> Graph:
     if module.suffix != ".tla" or not module.is_file():
         raise ToolError(f"Cannot find TLA+ module {module}")
+    cache = _cache.get()
+    key = None if cache is None else _identity(module, settings, fields, rules)
+    if key is not None and (graph := cache.get(key)) is not None:
+        return graph
+    graph = _build(module, settings, fields, rules, timeout=timeout)
+    # Keep the graph only if no model file changed while TLC ran.
+    if key is not None and _identity(module, settings, fields, rules) == key:
+        cache.put(key, graph)
+    return graph
+
+
+def _build(
+    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+    *, timeout: float,
+) -> Graph:
     projection = Projection(fields)
     revisions = _tlc._snapshot(module)
     names = variables(module, timeout=timeout)

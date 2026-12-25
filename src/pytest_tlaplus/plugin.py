@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from . import _attempt, _diagnostics, _distributed, _generated, _models, _obligations, _session
+from . import _attempt, _diagnostics, _distributed, _generated, _graph, _models, _obligations, _session
 from ._recorder import Recorder
 from ._tlc import PropertyViolation, standalone
 from ._tools import MissingTool, ToolError
@@ -14,6 +14,7 @@ from .impact import assess
 _run = pytest.StashKey[_session.Run]()
 _verdict = pytest.StashKey[_session.Verdict]()
 _recorder = pytest.StashKey[Recorder]()
+_graphs = pytest.StashKey[_graph.GraphCache]()
 
 
 def _without_bodies(config: pytest.Config) -> bool:
@@ -37,6 +38,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "tla(contract, scenario=None): check runtime observations against TLA+"
     )
     config.stash[_run] = _session.Run()
+    config.stash[_graphs] = _graph.GraphCache()
     _distributed.configure(config)
 
 
@@ -157,6 +159,16 @@ def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
         return _models.Model.resolve(path, contract, _models.entries(path)).contract()
     except ValueError as exc:
         pytest.fail(str(exc), pytrace=False)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem):
+    # Trace checks in this session share TLC graphs. Direct API calls elsewhere still
+    # run TLC each time.
+    if not _obligations.tracked(item):
+        return (yield)
+    with _graph.caching(item.config.stash[_graphs]):
+        return (yield)
 
 
 @pytest.hookimpl(wrapper=True)
