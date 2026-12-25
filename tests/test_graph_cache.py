@@ -260,8 +260,8 @@ def test_a_mismatch_with_a_shared_graph_can_be_pickled(tmp_path):
         contract.check([{"visits": 0}, {"visits": 2}])
     copy = pickle.loads(pickle.dumps(mismatch.value))
     assert copy.result.graph == mismatch.value.result.graph
-    with pytest.raises(TypeError):
-        next(iter(copy.result.graph.nodes.values())).row["visits"] = 9
+    with pytest.raises(AttributeError):
+        copy.result.graph.nodes.clear()
 
 
 def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):
@@ -312,7 +312,7 @@ def _scribble(value):
 
 
 def _snapshot(graph):
-    nodes = {key: (node.copy_values(), dict(node.row), node.failed) for key, node in graph.nodes.items()}
+    nodes = {key: (node.values, node.row, node.failed) for key, node in graph.nodes.items()}
     return nodes, graph.initial, dict(graph.edges), dict(graph.dependencies)
 
 
@@ -334,11 +334,12 @@ Next == n < 2 /\ n' = n + 1 /\ items' = items \cup {n}
             bag.check([{"n": 0}, {"n": 2}])
         exposed = mismatch.value.result.graph
         assert exposed is result.graph
-        node = next(iter(exposed.nodes.values()))
-        for change in (lambda: node.row.update(n=9), lambda: node.values["items"].update(tla="{}"),
-                       lambda: exposed.nodes.clear(), lambda: exposed.dependencies.clear()):
-            with pytest.raises((TypeError, AttributeError)):
-                change()
+        for change in (exposed.nodes, exposed.edges, exposed.dependencies):
+            with pytest.raises(AttributeError):
+                change.clear()
+        for node in exposed.nodes.values():
+            _scribble(node.row)
+            _scribble(node.values)
         _scribble(mismatch.value.details)
         record = _diagnostics.describe(result, Recording(rows, [], [None] * 3), {}, scenario=None,
                                        fault=None, error=None, explain=True)

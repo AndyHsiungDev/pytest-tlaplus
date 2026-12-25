@@ -7,7 +7,7 @@ Scalar = str | int | bool
 Trace = Sequence[Mapping[str, Scalar]]
 
 
-def _literal(value: Scalar) -> str:
+def literal(value: Scalar) -> str:
     if isinstance(value, bool):
         return "TRUE" if value else "FALSE"
     if isinstance(value, int):
@@ -34,7 +34,7 @@ class Projection:
     def state(self, row: Mapping[str, Scalar]) -> tuple[str, ...]:
         """Use TLA+ literals as keys so TRUE, 1 and "1" stay distinct."""
         try:
-            return tuple(_literal(row[field]) for field in self.fields)
+            return tuple(literal(row[field]) for field in self.fields)
         except KeyError as exc:
             raise ValueError("Expected projected fields in every state") from exc
 

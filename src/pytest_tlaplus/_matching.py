@@ -4,40 +4,54 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from functools import cached_property
+from typing import TYPE_CHECKING, NamedTuple
 
-from ._projection import Projection, Scalar, Trace
+from ._projection import Trace
 from ._tools import ToolError
 
 if TYPE_CHECKING:
     from ._graph import Graph
 
 Edge = tuple[str, str, str]
-Witness = tuple[tuple[str, ...], tuple[str, ...]]
+Key = tuple[str, ...]
+
+
+class Paths(NamedTuple):
+    """Every complete path that explains a trace: the states of each row and the edges between rows."""
+
+    layers: list[frozenset[str]]
+    edges: list[list[Edge]]
+    count: int
+    witness: tuple[tuple[str, ...], tuple[str, ...]]
 
 
 @dataclass
 class Match:
     graph: Graph
+    # The states that each row can reach from the start, and the edges into them.
     layers: list[frozenset[str]]
-    edges: list[tuple[Edge, ...]]
-    path_count: int = 0
-    witness: Witness | None = None
+    edges: list[list[Edge]]
     rejection: dict | None = None
     kind: str = "control"
     violates: str | None = None
     counterexample: tuple[str, ...] | None = None
 
+    @cached_property
+    def paths(self) -> Paths | None:
+        """None for a rejected trace. Computed on demand, because most passing tests never ask."""
+        return None if self.rejection else _complete(self.graph, self.layers, self.edges)
 
-def _kind(value: Scalar) -> str:
-    if isinstance(value, bool):
-        return "boolean"
-    return "integer" if isinstance(value, int) else "string"
+
+def _kind(literal: str) -> str:
+    if literal.startswith('"'):
+        return "string"
+    return "boolean" if literal in ("TRUE", "FALSE") else "integer"
 
 
-def _agrees(fields: tuple[str, ...], state: Mapping[str, Scalar], observed: Mapping[str, Scalar]) -> bool:
+def _agrees(fields: tuple[str, ...], state: Key, observed: Key) -> bool:
     """
     Compares fields in contract order and stops at the first difference, as TLC does for
     a conjunction. A later field may then hold another type.
@@ -45,24 +59,23 @@ def _agrees(fields: tuple[str, ...], state: Mapping[str, Scalar], observed: Mapp
     Raises
         ToolError: the first field that differs holds values of two types.
     """
-    for field in fields:
-        actual, expected = _kind(state[field]), _kind(observed[field])
-        if actual != expected:
-            raise ToolError(f"Cannot check equality of {actual} and {expected} for {field}")
-        if state[field] != observed[field]:
-            return False
-    return True
+    if state == observed:
+        return True
+    field, actual, expected = next(item for item in zip(fields, state, observed) if item[1] != item[2])
+    if _kind(actual) != _kind(expected):
+        raise ToolError(f"Cannot check equality of {_kind(actual)} and {_kind(expected)} for {field}")
+    return False
 
 
-def _rejection(graph, rows, index, fields, required, previous, candidates, selected, reason):
+def _rejection(graph, rows, keys, index, fields, required, previous, candidates, selected, reason):
     # These are legal next projections before imposing the attempted label.
     # Multiple hidden assignments can admit exactly the same suggestion.
     alternatives = {}
     for _, action, target in candidates:
         node = graph.nodes[target]
         if not node.failed & required:
-            key = action, json.dumps(dict(node.row), sort_keys=True)
-            alternatives[key] = dict(action=action, row=dict(node.row))
+            key = action, json.dumps(node.row, sort_keys=True)
+            alternatives[key] = dict(action=action, row=node.row)
 
     failures = []
     universal = required if selected else frozenset()
@@ -70,7 +83,7 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
         node = graph.nodes[target]
         failed = node.failed & required
         universal &= failed
-        failures.append(dict(action=action, row=dict(node.row), failed=sorted(failed)))
+        failures.append(dict(action=action, row=node.row, failed=sorted(failed)))
 
     details = dict(
         observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None,
@@ -80,10 +93,9 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
         universal_rules=sorted(universal), changed=[],
     )
     if index:
-        before, after = rows[index - 1], rows[index]
-        details["previous"] = dict(before)
+        details["previous"] = dict(rows[index - 1])
         details["changed"] = [
-            f for f in fields if _kind(before[f]) != _kind(after[f]) or before[f] != after[f]
+            field for field, before, after in zip(fields, keys[index - 1], keys[index]) if before != after
         ]
     return details
 
@@ -127,66 +139,74 @@ def rejection_text(details: dict) -> str:
 
 def match(
     graph: Graph,
-    projection: Projection,
+    fields: tuple[str, ...],
     rows: Trace,
+    keys: Sequence[Key],
     required: frozenset[str],
     allowed: tuple[frozenset[str] | None, ...] = (),
 ) -> Match:
-    projection.trace(rows)
+    """
+    Follows the trace through the graph. `keys` holds the literals of each row, as
+    `Projection.trace` returns them.
+
+    Raises
+        ToolError: a row and a candidate state hold values of two types.
+    """
+    nodes = graph.nodes
     result = Match(graph, [], [])
     previous = frozenset()
-    for index, observed in enumerate(rows):
+    for index, observed in enumerate(keys):
         if index:
-            candidates = {
+            candidates = [
                 (source, action, target)
                 for source in previous
                 for action, target in graph.edges.get(source, ())
-            }
+            ]
         else:
-            candidates = {(None, None, target) for target in graph.initial}
+            candidates = [(None, None, target) for target in graph.initial]
 
-        matching = {e for e in candidates if _agrees(projection.fields, graph.nodes[e[2]].row, observed)}
+        matching = [e for e in candidates if _agrees(fields, nodes[e[2]].key, observed)]
 
         actions = allowed[index] if allowed else None
-        selected = {e for e in matching if actions is None or e[1] in actions}
-        legal = {e for e in selected if not graph.nodes[e[2]].failed & required}
+        selected = matching if actions is None else [e for e in matching if e[1] in actions]
+        legal = [e for e in selected if not nodes[e[2]].failed & required]
         if not legal:
             if not matching:
                 reason = "transition" if index else "initial"
             else:
                 reason = "invariant" if selected else "action"
             result.rejection = _rejection(
-                graph, rows, index, projection.fields, required, previous, candidates, selected, reason
+                graph, rows, keys, index, fields, required, previous, candidates, selected, reason
             )
             return result
 
-        previous = frozenset(target for _, _, target in legal)
+        previous = frozenset([target for _, _, target in legal])
         result.layers.append(previous)
         if index:
-            result.edges.append(tuple(legal))
+            result.edges.append(legal)
 
-    _complete(result)
     return result
 
 
-def _complete(result: Match) -> None:
+def _complete(graph: Graph, layers: list[frozenset[str]], edges: list[list[Edge]]) -> Paths:
     """
     Drops edges that cannot lead to the last row, then counts the paths and picks a
     witness. The order follows state contents, because fingerprints differ between runs.
     """
+    layers, edges = layers.copy(), edges.copy()
     order = {
-        state: json.dumps(result.graph.nodes[state].copy_values(), sort_keys=True)
-        for state in set().union(*result.layers)
+        state: json.dumps(graph.nodes[state].values, sort_keys=True)
+        for state in set().union(*layers)
     }
-    for i in reversed(range(len(result.edges))):
-        live = (e for e in result.edges[i] if e[2] in result.layers[i + 1])
-        result.edges[i] = tuple(sorted(live, key=lambda e: (order[e[0]], e[1], order[e[2]])))
-        result.layers[i] = frozenset(source for source, _, _ in result.edges[i])
+    for i in reversed(range(len(edges))):
+        live = [e for e in edges[i] if e[2] in layers[i + 1]]
+        edges[i] = sorted(live, key=lambda e: (order[e[0]], e[1], order[e[2]]))
+        layers[i] = frozenset(source for source, _, _ in edges[i])
 
-    counts = {state: 1 for state in result.layers[0]}
+    counts = {state: 1 for state in layers[0]}
     states = [min(counts, key=order.get)]
     actions = []
-    for gap in result.edges:
+    for gap in edges:
         following = Counter()
         for source, _, target in gap:
             following[target] += counts[source]
@@ -194,8 +214,7 @@ def _complete(result: Match) -> None:
         _, action, target = next(edge for edge in gap if edge[0] == states[-1])
         states.append(target)
         actions.append(action)
-    result.path_count = sum(counts.values())
-    result.witness = tuple(states), tuple(actions)
+    return Paths(layers, edges, sum(counts.values()), (tuple(states), tuple(actions)))
 
 
 def avoiding(
@@ -205,12 +224,12 @@ def avoiding(
     Finds a complete path on which `rule` always holds or `action` never occurs. Returns
     None if every matching path breaks the rule or takes the action.
     """
-    if not match.path_count:
+    if match.paths is None:
         return None
     nodes = match.graph.nodes
-    live = {state for state in match.layers[0] if rule not in nodes[state].failed}
+    live = {state for state in match.paths.layers[0] if rule not in nodes[state].failed}
     links = []
-    for gap in match.edges:
+    for gap in match.paths.edges:
         parents = {}
         for source, name, target in gap:
             if source in live and name != action and rule not in nodes[target].failed:

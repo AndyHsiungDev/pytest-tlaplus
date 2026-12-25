@@ -201,19 +201,18 @@ class Contract:
         self._check_config()
         graph = load(self.module, self._settings, self.fields, rules, timeout=self.timeout)
         self._check_config()
-        known = {action for edges in graph.edges.values() for action, _ in edges}
         for label, names in self.actions.items():
-            if unknown := set(names) - known:
+            if unknown := set(names) - graph.actions:
                 raise ValueError(f"Unknown model actions for label {label!r}: {sorted(unknown)}")
         return graph
 
     def _match(self, observations: Trace, *, labels: Labels | None, monitor: str | None) -> Match:
         projection = self._projection()
-        projection.trace(observations)
+        keys = projection.trace(observations)
         allowed = _labels.resolve(self.actions, labels, len(observations))
         graph = self._graph(monitor)
         required = frozenset(name for name in self.invariants if name != monitor)
-        result = match(graph, projection, observations, required, allowed=allowed)
+        result = match(graph, projection.fields, observations, keys, required, allowed)
         result.violates = monitor
         if result.rejection and labels:
             result.rejection["label"] = labels[result.rejection["observation"] - 1]

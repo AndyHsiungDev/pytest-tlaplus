@@ -5,49 +5,57 @@ import os
 import re
 import threading
 from collections import OrderedDict, defaultdict
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import cache, cached_property
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 from . import _tlc, _tools
 from ._config import TraceConfig
-from ._projection import Projection, Scalar
+from ._projection import Projection, Scalar, literal
 from ._tlc import Search
 from ._tools import ToolError
 
 
-def plain(value: Scalar | Mapping[str, str]) -> Scalar | dict[str, str]:
-    """Returns a node value as a new JSON-ready object."""
-    return dict(value) if isinstance(value, Mapping) else value
+def _value(text: str) -> Scalar | dict[str, str]:
+    if text in ("TRUE", "FALSE"):
+        return text == "TRUE"
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if text.startswith('"'):
+        return json.loads(text, strict=False)
+    return {"tla": text}
+
+
+class Node(NamedTuple):
+    """
+    One model state, kept as TLA+ text. A check only compares text, so values are parsed
+    when a report asks for them.
+    """
+
+    names: tuple[str, ...]
+    texts: tuple[str, ...]
+    fields: tuple[str, ...]
+    key: tuple[str, ...]
+    failed: frozenset[str]
+
+    @property
+    def values(self) -> dict[str, Scalar | dict[str, str]]:
+        return {name: _value(text) for name, text in zip(self.names, self.texts)}
+
+    @property
+    def row(self) -> dict[str, Scalar]:
+        return {field: _value(text) for field, text in zip(self.fields, self.key)}
 
 
 # Tests in a session share graphs, so a graph is read-only once built.
-@dataclass(frozen=True)
-class Node:
-    values: Mapping[str, Scalar | Mapping[str, str]]
-    row: Mapping[str, Scalar]
-    failed: frozenset[str]
-
-    def __post_init__(self):
-        values = {name: MappingProxyType(dict(value)) if isinstance(value, Mapping) else value
-                  for name, value in self.values.items()}
-        object.__setattr__(self, "values", MappingProxyType(values))
-        object.__setattr__(self, "row", MappingProxyType(dict(self.row)))
-
-    def copy_values(self) -> dict[str, Scalar | dict[str, str]]:
-        return {name: plain(value) for name, value in self.values.items()}
-
-    def __reduce__(self):
-        # Read-only mappings cannot be pickled, and exceptions carry graphs.
-        return Node, (self.copy_values(), dict(self.row), self.failed)
-
-
 @dataclass(frozen=True)
 class Graph:
     nodes: Mapping[str, Node]
@@ -60,7 +68,12 @@ class Graph:
         object.__setattr__(self, "edges", MappingProxyType({k: tuple(v) for k, v in self.edges.items()}))
         object.__setattr__(self, "dependencies", MappingProxyType(dict(self.dependencies)))
 
+    @cached_property
+    def actions(self) -> frozenset[str]:
+        return frozenset(action for edges in self.edges.values() for action, _ in edges)
+
     def __reduce__(self):
+        # Read-only mappings cannot be pickled, and exceptions carry graphs.
         return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies))
 
 
@@ -178,39 +191,61 @@ def _components(text: str) -> list[str]:
     return parts
 
 
-def _value(text: str) -> Scalar | dict[str, str]:
-    if text in ("TRUE", "FALSE"):
-        return text == "TRUE"
-    if re.fullmatch(r"-?\d+", text):
-        return int(text)
-    if text.startswith('"'):
-        return json.loads(text)
-    return {"tla": text}
+# A scalar as a label holds it, without a comma, an inner quote or an escape. If every piece
+# between two ", " is one of these, no comma was part of a value.
+_SIMPLE = re.compile(r'-?\d+|TRUE|FALSE|\\"[^"\\,]*\\"')
 
 
-def _node(
-    label: str, names: tuple[str, ...], projection: Projection, rules: tuple[str, ...],
-) -> Node:
-    parts = _components(json.loads(label))
+def _simple(piece: str) -> str:
+    if not _SIMPLE.fullmatch(piece):
+        raise LookupError(piece)
+    return piece.replace('\\"', '"')
+
+
+def _node_reader(
+    names: tuple[str, ...], projection: Projection, rules: tuple[str, ...],
+) -> Callable[[str], Node]:
+    """
+    Returns a function that reads one graph label. States repeat the same few values, so it
+    checks each distinct text once. It raises a ValueError for a label that does not hold
+    exactly these variables, scalar fields and Boolean rules.
+    """
+    fields = projection.fields
     first = len(names)
-    last = first + len(projection.fields)
-    if len(parts) != last + len(rules):
-        raise ValueError("wrong VIEW arity")
-    values = {name: _value(text) for name, text in zip(names, parts)}
-    row = {}
-    for field, text in zip(projection.fields, parts[first:last]):
+    last = first + len(fields)
+    # A field can also be a variable. Both columns must then agree.
+    twins = [(field, names.index(field), i) for i, field in enumerate(fields, first) if field in names]
+    simple = cache(_simple)
+
+    @cache
+    def projected(field: str, text: str) -> str:
         value = _value(text)
         if isinstance(value, dict):
             raise ValueError(f"expected a scalar projection for {field}")
-        if field in values and (type(values[field]) is not type(value) or values[field] != value):
-            raise ValueError(f"contradictory projection for {field}")
-        row[field] = value
-    projection.state(row)
-    truth = parts[last:]
-    if not all(v in ("TRUE", "FALSE") for v in truth):
-        raise ValueError("expected Boolean rule results")
-    failed = frozenset(rule for rule, value in zip(rules, truth) if value == "FALSE")
-    return Node(values, row, failed)
+        return literal(value)
+
+    @cache
+    def failed(truth: tuple[str, ...]) -> frozenset[str]:
+        if not all(v in ("TRUE", "FALSE") for v in truth):
+            raise ValueError("expected Boolean rule results")
+        return frozenset(rule for rule, value in zip(rules, truth) if value == "FALSE")
+
+    def read(label: str) -> Node:
+        if not label.startswith("<<") or not label.endswith(">>"):
+            raise ValueError("expected a VIEW tuple")
+        try:
+            texts = tuple(map(simple, label[2:-2].split(", ")))
+        except LookupError:
+            texts = tuple(_components(json.loads(f'"{label}"')))
+        if len(texts) != last + len(rules):
+            raise ValueError("wrong VIEW arity")
+        for field, variable, column in twins:
+            if texts[variable] != texts[column]:
+                raise ValueError(f"contradictory projection for {field}")
+        return Node(names, texts[:first], fields, tuple(map(projected, fields, texts[first:last])),
+                    failed(texts[last:]))
+
+    return read
 
 
 def _reachable(graph: Graph, excluded: set[str]) -> tuple[set[str], int]:
@@ -226,6 +261,10 @@ def _reachable(graph: Graph, excluded: set[str]) -> tuple[set[str], int]:
     return seen, depth
 
 
+_NODE = re.compile(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?')
+_EDGE = re.compile(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];')
+
+
 def _decode(
     search: Search, lines: list[str], names: tuple[str, ...], projection: Projection,
     rules: tuple[str, ...],
@@ -234,22 +273,21 @@ def _decode(
         raise ToolError("Incomplete TLC graph or no initial states")
     nodes, initial = {}, set()
     edges = defaultdict(list)
+    read = _node_reader(names, projection, rules)
     for line in lines:
-        node = re.fullmatch(r'(-?\d+) \[label=(".*")(,style = filled)?\];?', line)
-        edge = re.fullmatch(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];', line)
-        if node:
+        if edge := _EDGE.fullmatch(line):
+            source, target, action = edge.groups()
+            edges[source].append((action, target))
+        elif node := _NODE.fullmatch(line):
             key, label, start = node.groups()
             if key in nodes:
                 raise ToolError("Duplicate TLC graph node")
             try:
-                nodes[key] = _node(label, names, projection, rules)
+                nodes[key] = read(label)
             except ValueError as exc:
                 raise ToolError(f"Invalid TLC graph node: {exc}") from exc
             if start:
                 initial.add(key)
-        elif edge:
-            source, target, action = edge.groups()
-            edges[source].append((action, target))
         elif "->" in line or "[label=" in line:
             raise ToolError("Unsupported TLC graph entry")
     generated = search.generated_initial + sum(map(len, edges.values()))
