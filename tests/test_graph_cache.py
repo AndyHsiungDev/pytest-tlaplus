@@ -1,0 +1,483 @@
+"""A session reuses TLC graphs only while every input that shapes them is unchanged."""
+
+import os
+import pickle
+import shutil
+from collections import Counter
+
+import pytest
+
+from examples.test_decision_audit import approval
+from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _graph, _tools
+from pytest_tlaplus._graph import GraphCache, caching
+from pytest_tlaplus._recorder import Recording
+from pytest_tlaplus import _tlc
+from pytest_tlaplus._tlc import standalone
+from pytest_tlaplus.coverage import explore
+from tests.gate import gate
+from tests.test_diagnostics import GATE
+from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
+
+pytest_plugins = ["pytester"]
+OBSERVE = GATE + """
+GATE_TLA = Path("Gate.tla")
+ORIGINAL = GATE_TLA.read_text()
+
+
+def walk(tla, *values):
+    for value in values:
+        tla.observe(visits=value)
+"""
+
+
+@pytest.fixture
+def launches(monkeypatch):
+    counts = Counter()
+    for name in ("tlc", "export_declarations"):
+        original = getattr(_tools, name)
+
+        def counted(*args, _name=name, _original=original, **kwargs):
+            counts[_name] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(_tools, name, counted)
+    return counts
+
+
+def run(pytester, source):
+    gate(pytester.path)
+    pytester.makepyfile(test_trace=OBSERVE + source)
+    return pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider")
+
+
+def failures(result):
+    # Read the reports, since how much of a message the terminal summary repeats depends
+    # on the environment.
+    return {report.nodeid.rpartition("::")[2]: report.longreprtext
+            for report in result.reprec.getreports("pytest_runtest_logreport") if report.failed}
+
+
+def test_a_session_builds_each_graph_once(pytester, launches):
+    result = run(pytester, """
+with_ban = Contract(GATE_TLA, ("visits", "banned"), config=Path("Gate.cfg"))
+
+
+@pytest.mark.tla(model())
+@pytest.mark.parametrize("values", [(0, 1), (0, 1, 2), (0, 1, 0)])
+def test_visits(tla, values):
+    walk(tla, *values)
+
+
+@pytest.mark.tla(with_ban)
+def test_ban(tla):
+    tla.observe(visits=0, banned=False)
+    tla.observe(visits=1, banned=True)
+""")
+    result.assert_outcomes(passed=4)
+    # One graph per projection, however many contract objects name it.
+    assert launches == {"tlc": 2, "export_declarations": 2}
+
+
+def test_edited_and_broken_models_are_checked_again(pytester, launches):
+    result = run(pytester, """
+@pytest.mark.tla(model())
+def test_1_original(tla):
+    walk(tla, 0, 1, 2)
+
+
+@pytest.mark.tla(model())
+def test_2_unchanged(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_3_tightened(tla):
+    GATE_TLA.write_text(ORIGINAL.replace("visits < MaxVisits", "visits < 1"))
+    walk(tla, 0, 1, 2)
+
+
+@pytest.mark.tla(model())
+def test_4_broken(tla):
+    GATE_TLA.write_text(ORIGINAL.replace("Next ==", "Next == ("))
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_5_still_broken(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_6_restored(tla):
+    GATE_TLA.write_text(ORIGINAL)
+    walk(tla, 0, 1, 2)
+""")
+    result.assert_outcomes(passed=3, failed=3)
+    failed = failures(result)
+    assert failed.keys() == {"test_3_tightened", "test_4_broken", "test_5_still_broken"}
+    assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in failed["test_3_tightened"]
+    for name in ("test_4_broken", "test_5_still_broken"):
+        assert "ToolError: Gate.tla\n***Parse Error***" in failed[name]
+    # The unchanged and restored models reuse the first graph. A broken model is parsed
+    # again every time.
+    assert launches == {"tlc": 2, "export_declarations": 4}
+
+
+def test_changed_launch_settings_and_java_overrides_build_again(pytester, launches):
+    result = run(pytester, """
+@pytest.mark.tla(model())
+def test_1_original(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_2_options(tla, monkeypatch):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_3_override(tla):
+    Path("Other.CLASS").write_bytes(b"not loaded")
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_4_override_again(tla):
+    walk(tla, 0, 1)
+""")
+    result.assert_outcomes(passed=3, failed=1)
+    failed = failures(result)
+    assert failed.keys() == {"test_2_options"}
+    assert "ToolError" in failed["test_2_options"]
+    # Java overrides can read anything at run time, so no check reuses a graph beside them.
+    assert launches == {"tlc": 3, "export_declarations": 4}
+
+
+def test_an_untracked_nested_session_runs_tlc_itself(pytester, launches):
+    gate(pytester.path)
+    nested = pytester.path / "nested"
+    nested.mkdir()
+    (nested / "conftest.py").write_text(f"""
+from pathlib import Path
+from pytest_tlaplus import Contract
+
+Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
+         config=Path({str(pytester.path / "Gate.cfg")!r})).check([{{"visits": 0}}, {{"visits": 1}}])
+""")
+    (nested / "test_direct.py").write_text(f"""
+from pathlib import Path
+from pytest_tlaplus import Contract
+
+gate = Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
+                config=Path({str(pytester.path / "Gate.cfg")!r}))
+gate.check([{{"visits": 0}}, {{"visits": 1}}])
+
+
+def test_direct():
+    gate.check([{{"visits": 0}}, {{"visits": 1}}])
+""")
+    pytester.makepyfile(test_trace=GATE + f"""
+pytest_plugins = ["pytester"]
+here = Path(__file__).parent
+outer = Contract(here / "Gate.tla", ("visits",), config=here / "Gate.cfg")
+
+
+@pytest.mark.tla(outer)
+def test_outer(tla, pytester):
+    # The pytester fixture changes the working directory, so every path is absolute.
+    outer.check([{{"visits": 0}}, {{"visits": 1}}])
+    pytester.runpytest_inprocess({str(nested)!r}, "-p", "no:cacheprovider").assert_outcomes(passed=1)
+    tla.observe(visits=0)
+    tla.observe(visits=1)
+""")
+    pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", "test_trace.py").assert_outcomes(passed=1)
+    # The outer test builds once and reuses it for its trace. The nested session builds
+    # again in its conftest, while it collects and while its test runs.
+    assert launches["tlc"] == 4
+
+
+def test_runtime_operators_and_argument_files_are_not_cached(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    settings = contract._settings
+    assert _graph._identity(contract.module, settings, ["visits"], [], 30) is not None
+    assert _graph._identity(contract.module, settings, ("visits", "JavaTime"), (), 30) is None
+    monkeypatch.setenv("JDK_JAVA_OPTIONS", "@options.txt")
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
+
+
+def test_relative_path_entries_skip_reuse_and_a_versioned_java_home_does_not(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    settings = contract._settings
+    path = os.environ["PATH"]
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "openjdk@23"))
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is not None
+    monkeypatch.setenv("PATH", "../bin" + os.pathsep + path)
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
+    assert _tools._prompt_exit(30) == ()
+
+
+def test_a_graph_comes_from_the_modules_as_they_were_when_the_build_began(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    module = contract.module
+    original = module.read_text()
+    swapped = tmp_path.with_name(tmp_path.name + "-swapped")
+    tight = original.replace("visits < MaxVisits", "visits < 1")
+    real_run = _tlc._run
+
+    def run_while_swapped(*args, **kwargs):
+        # Another process replaces the whole directory and restores it before TLC returns.
+        tmp_path.rename(swapped)
+        tmp_path.mkdir()
+        (tmp_path / "Gate.tla").write_text(tight)
+        try:
+            return real_run(*args, **kwargs)
+        finally:
+            (tmp_path / "Gate.tla").unlink()
+            tmp_path.rmdir()
+            swapped.rename(tmp_path)
+
+    monkeypatch.setattr(_tlc, "_run", run_while_swapped)
+    cache = GraphCache()
+    with caching(cache):
+        contract.check([{"visits": 0}, {"visits": 1}, {"visits": 2}])
+        monkeypatch.undo()
+        contract.check([{"visits": 0}, {"visits": 1}, {"visits": 2}])
+    assert module.read_text() == original
+
+
+def test_the_exit_option_is_probed_again_when_launch_settings_change(monkeypatch):
+    supported = _tools._prompt_exit(30)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
+    assert _tools._prompt_exit(30) == ()
+    monkeypatch.delenv("JAVA_TOOL_OPTIONS")
+    assert _tools._prompt_exit(30) == supported
+
+
+def test_a_mismatch_with_a_shared_graph_can_be_pickled(tmp_path):
+    contract = Contract(gate(tmp_path).module, ["visits"], config=tmp_path / "Gate.cfg")
+    with caching(GraphCache()), pytest.raises(TraceMismatch) as mismatch:
+        contract.check([{"visits": 0}, {"visits": 2}])
+    copy = pickle.loads(pickle.dumps(mismatch.value))
+    assert copy.result.graph == mismatch.value.result.graph
+    with pytest.raises(TypeError):
+        next(iter(copy.result.graph.nodes.values())).row["visits"] = 9
+
+
+def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):
+    calls = []
+    original = _tools.java
+
+    def recorded(*arguments, **options):
+        calls.append((options["operation"], arguments))
+        return original(*arguments, **options)
+
+    monkeypatch.setattr(_tools, "java", recorded)
+    contract = gate(tmp_path)
+    contract.check([{"visits": 0}, {"visits": 1}])
+    free = tmp_path / "Free.cfg"
+    free.write_text(contract.config.read_text() + "CHECK_DEADLOCK FALSE\n")
+    standalone(contract.module, free)
+    exit_option = _tools._prompt_exit(30)
+    assert [(operation, "-XX:TieredStopAtLevel=1" in arguments,
+             all(option in arguments for option in exit_option) if operation == "TLC" else None)
+            for operation, arguments in calls] == [
+        ("SANY variable discovery", True, None), ("TLC", True, True), ("TLC", False, True),
+    ]
+
+
+def test_models_that_depend_on_the_run_launch_tlc_every_time(pytester, launches):
+    (pytester.path / "Coin.tla").write_text(
+        "---- MODULE Coin ----\nEXTENDS TLC\nFlip == RandomElement({TRUE, FALSE})\n====\n"
+    )
+    result = run(pytester, """
+@pytest.mark.tla(model())
+@pytest.mark.parametrize("values", [(0, 1), (0, 1, 2)])
+def test_visits(tla, values):
+    walk(tla, *values)
+""")
+    result.assert_outcomes(passed=2)
+    assert launches["tlc"] == 2
+
+
+def _scribble(value):
+    if isinstance(value, dict):
+        for item in value.values():
+            _scribble(item)
+        value.clear()
+    elif isinstance(value, list):
+        for item in value:
+            _scribble(item)
+        value.clear()
+
+
+def _snapshot(graph):
+    nodes = {key: (node.copy_values(), dict(node.row), node.failed) for key, node in graph.nodes.items()}
+    return nodes, graph.initial, dict(graph.edges), dict(graph.dependencies)
+
+
+def test_reports_cannot_change_a_shared_graph(tmp_path):
+    module = tmp_path / "Bag.tla"
+    module.write_text(r"""---- MODULE Bag ----
+EXTENDS Naturals
+VARIABLES n, items
+Init == n = 0 /\ items = {}
+Next == n < 2 /\ n' = n + 1 /\ items' = items \cup {n}
+====
+""")
+    bag = Contract(module, ("n",))
+    rows = [{"n": n} for n in range(3)]
+    with caching(GraphCache()):
+        result = bag._match(rows, labels=None, monitor=None)
+        shared = _snapshot(result.graph)
+        with pytest.raises(TraceMismatch) as mismatch:
+            bag.check([{"n": 0}, {"n": 2}])
+        exposed = mismatch.value.result.graph
+        assert exposed is result.graph
+        node = next(iter(exposed.nodes.values()))
+        for change in (lambda: node.row.update(n=9), lambda: node.values["items"].update(tla="{}"),
+                       lambda: exposed.nodes.clear(), lambda: exposed.dependencies.clear()):
+            with pytest.raises((TypeError, AttributeError)):
+                change()
+        _scribble(mismatch.value.details)
+        record = _diagnostics.describe(result, Recording(rows, [], [None] * 3), {}, scenario=None,
+                                       fault=None, error=None, explain=True)
+        assert record["witness"]["states"][-1]["items"] == {"tla": "{0, 1}"}
+        _scribble(record)
+        inventory = explore(bag, steps=2)
+        for path in inventory.paths:
+            for state in path.states:
+                _scribble(state)
+        _scribble(inventory.profile)
+        again = bag._match(rows, labels=None, monitor=None)
+    assert again.graph is result.graph
+    assert _snapshot(result.graph) == shared
+
+def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
+    contract = gate(tmp_path)
+    unrelated = tmp_path / "Unrelated.tla"
+    unrelated.write_text("---- MODULE Unrelated ----\n====\n")
+    unrelated.chmod(0)
+    try:
+        with caching(GraphCache()):
+            contract.check([{"visits": 0}, {"visits": 1}])
+    finally:
+        unrelated.chmod(0o644)
+
+
+@pytest.mark.parametrize(("event", "message"), [
+    ("appears", "Cannot find source file for module Approval"),
+    ("changes", "Imported module changed during verification"),
+    ("is restored", "Imported module changed during verification"),
+    ("disappears", "Cannot read imported module"),
+    ("shadows a standard module", "Unexpected imported module"),
+])
+def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeypatch, event, message):
+    module = tmp_path / "Public.tla"
+    module.write_text("---- MODULE Public ----\nEXTENDS Approval, Naturals\n====\n")
+    imported = tmp_path / "Approval.tla"
+    source = approval.module.read_text()
+    if event == "appears":
+        wrap_tlc(monkeypatch, before=lambda: imported.write_text(source))
+    else:
+        imported.write_text(source)
+        move = {
+            "changes": lambda: imported.write_text(source + "\n"),
+            "is restored": lambda: imported.write_text(source),
+            "disappears": imported.unlink,
+            "shadows a standard module": lambda: (tmp_path / "Naturals.tla").write_text("broken"),
+        }[event]
+        wrap_tlc(monkeypatch, after=lambda result, work: move())
+    with caching(GraphCache()), pytest.raises(ToolError, match=message):
+        Contract(module, ("status", "decided")).check([PENDING, APPROVED])
+
+
+def test_a_linked_module_is_checked_under_its_own_name(tmp_path):
+    contract = gate(tmp_path)
+    alias = tmp_path / "Alias.tla"
+    alias.symlink_to(contract.module)
+    rows = [{"visits": 0}, {"visits": 1}]
+    with pytest.raises(ToolError) as fresh:
+        Contract(alias, ("visits",), config=contract.config).check(rows)
+    with caching(GraphCache()):
+        contract.check(rows)
+        with pytest.raises(ToolError) as cached:
+            Contract(alias, ("visits",), config=contract.config).check(rows)
+    assert str(cached.value) == str(fresh.value)
+    assert "pytest-tlaplus-" not in str(cached.value) + cached.value.transcript
+
+
+def test_a_model_directory_that_is_relinked_earns_no_verdict(tmp_path, monkeypatch):
+    real, other = tmp_path / "real", tmp_path / "other"
+    real.mkdir()
+    contract = gate(real)
+    shutil.copytree(real, other)
+    link = tmp_path / "model"
+    link.symlink_to(real)
+    linked = Contract(link / "Gate.tla", ("visits",), config=link / "Gate.cfg")
+
+    def relink():
+        link.unlink()
+        link.symlink_to(other)
+
+    wrap_tlc(monkeypatch, after=lambda result, work: relink())
+    with caching(GraphCache()), pytest.raises(ToolError, match="directory changed"):
+        linked.check([{"visits": 0}, {"visits": 1}])
+    assert contract.module.exists()
+
+
+def test_a_module_linked_from_elsewhere_is_refused_as_before(tmp_path):
+    shared, model = tmp_path / "shared", tmp_path / "model"
+    shared.mkdir()
+    model.mkdir()
+    (shared / "Approval.tla").write_text(approval.module.read_text())
+    (model / "Approval.tla").symlink_to(shared / "Approval.tla")
+    public = model / "Public.tla"
+    public.write_text("---- MODULE Public ----\nEXTENDS Approval\n====\n")
+    contract = Contract(public, ("status", "decided"))
+    for cache in (None, GraphCache()):
+        with caching(cache), pytest.raises(ToolError, match="Unexpected imported module"):
+            contract.check([PENDING, APPROVED])
+
+
+@pytest.mark.parametrize("name", [f"colon{os.pathsep}path", "études"])
+def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    contract = gate(folder)
+    assert _graph._identity(contract.module, contract._settings, ("visits",), (), 30) is None
+
+
+@pytest.mark.parametrize(("options", "stated"), [
+    ("-XX:TieredStopAtLevel=1 -Xmx512m", True),
+    ("-XX:+UseSerialGC -Dfile.encoding=UTF-8", True),
+    ("-XX:Flags=jvm.flags", False),
+    ("-XX:VMOptionsFile=options", False),
+    ("-javaagent:agent.jar", False),
+    ("-Djava.util.logging.config.file=logging", False),
+    ("@options", False),
+])
+def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
+    assert _tools.reproducible_launch() is stated
+
+
+def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monkeypatch):
+    (tmp_path / "model").mkdir()
+    contract = gate(tmp_path / "model")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xlog:gc:file=gc.log")
+    _tools._supported.clear()
+    contract.check([{"visits": 0}, {"visits": 1}])
+    assert not (tmp_path / "gc.log").exists()
+
+
+def test_a_full_cache_drops_the_least_recently_used_graph():
+    cache = GraphCache(capacity=2)
+    first, second, third = object(), object(), object()
+    cache.put(("first",), first)
+    cache.put(("second",), second)
+    assert cache.get(("first",)) is first
+    cache.put(("third",), third)
+    assert cache.get(("second",)) is None
+    assert cache.get(("first",)) is first and cache.get(("third",)) is third

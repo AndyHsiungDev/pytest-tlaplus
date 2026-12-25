@@ -21,6 +21,36 @@ checks the exported states, initial choices, action labels, edges and search
 summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
 
+Within one pytest session, marked tests reuse a graph that TLC has already
+built for the same inputs:
+
+- the module path and the text of every `.tla` file in its directory
+- the configuration, fields, required predicates and timeout
+- the TLA+ tools jar and the Java executable
+- `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`
+
+To build a graph that later tests can reuse, SANY and TLC read a copy of the
+model's `.tla` files, so the graph comes from exactly the text in its key. Like
+a build in place, the check then gives a `ToolError` instead of a verdict if a
+module that TLC read changed during the run, or if a module appeared that TLC
+would have read instead. Failed builds are never reused, and a shared graph is
+read-only. TLC runs in place for every check when:
+
+- the model directory, a field or a predicate uses `RandomElement`, `TLCGet`,
+  `TLCSet`, `JavaTime` or a similar operator, because the graph can differ between runs
+- the model directory holds a `.class` file, because a Java override of a module
+  operator can read anything at run time
+- a `.tla` file in the model directory is a link, or the directory's path holds the
+  path separator or a character outside ASCII
+- `PATH` has a relative entry, or a JVM option variable holds anything but heap,
+  stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
+  an agent or a flags file
+- a file in the model directory cannot be read
+
+Each xdist worker keeps its own graphs. A session that a test starts, as
+`pytester` does, does not see that test's graphs. Calls to `Contract.check`
+outside a marked test always run TLC. The [benchmarks](benchmarks.md) show the effect.
+
 Start with the initial states. For each later sample, take one outgoing
 edge from a surviving state. Filter by the observed values, any incoming
 action label and then the required predicates. The first empty set identifies
@@ -154,8 +184,9 @@ explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
 
-Each trace launches SANY and TLC separately. Large graphs require memory
-for all reachable states and transitions. Generated cases repeat this cost.
+A graph that the session has not built yet launches SANY and TLC separately.
+Large graphs require memory for all reachable states and transitions, once per
+xdist worker. Generated cases and later tests reuse the graph.
 A timeout or unexpected TLC output raises `ToolError` and leaves the trace unresolved.
 
 ## Supported input

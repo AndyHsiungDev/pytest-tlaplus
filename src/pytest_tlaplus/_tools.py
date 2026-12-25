@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 from collections.abc import Iterator
@@ -167,8 +168,8 @@ def export_declarations(module: Path, *, timeout: float) -> str:
     library = module.absolute().parent
     with TemporaryDirectory(prefix="pytest-tlaplus-sany-") as directory:
         work = Path(directory)
-        result = java("-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", str(library), module.name,
-                      work=work, timeout=timeout, operation="SANY variable discovery",
+        result = java(*QUICK, "-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", str(library),
+                      module.name, work=work, timeout=timeout, operation="SANY variable discovery",
                       stderr=subprocess.PIPE)
         if not result.returncode:
             return result.stdout
@@ -178,19 +179,97 @@ def export_declarations(module: Path, *, timeout: float) -> str:
                     transcript=(result.stderr or "") + result.stdout)
 
 
+# A short run finishes sooner with only the C1 compiler, and concurrent xdist workers stop
+# competing for C2 compiler threads. Long state searches still need C2.
+QUICK = ("-XX:TieredStopAtLevel=1",)
+
+def java_executable() -> str | None:
+    """
+    Finds the java that a launch from a work directory runs. Relative PATH entries
+    resolve against that directory, which never holds java.
+    """
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return shutil.which("java", path=os.pathsep.join(e for e in entries if os.path.isabs(e)))
+
+
+def launch_settings() -> tuple[str | None, ...]:
+    """
+    Returns the environment that selects the JVM and adds to its options. The macOS
+    launcher picks the JVM from JAVA_HOME.
+    """
+    return tuple(os.environ.get(name)
+                 for name in ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))
+
+
+# JVM options whose whole effect is in their text. An argument file, an agent, a flags
+# file or a property that names a file can change while the option stays the same.
+_STATED_OPTION = re.compile(
+    r"-X(?:ms|mx|ss)\d+[kKmMgGtT]?"
+    r"|-XX:[+-]\w+"
+    r"|-XX:(?!\w*(?i:file|flags|path|dir))\w+=[\w.+-]*"
+    r"|-D(?![\w.]*(?i:file|path|dir|properties|config|policy)=)[\w.]+=[^/\\@\s]*"
+)
+
+
+def reproducible_launch() -> bool:
+    """
+    Whether the environment alone decides which java runs and with which options. A
+    relative PATH entry resolves against each launch's work directory, and some options
+    read files that can change while the option stays the same.
+    """
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    options = " ".join(filter(None, launch_settings()[1:])).split()
+    return (all(os.path.isabs(e) for e in entries)
+            and all(_STATED_OPTION.fullmatch(option) for option in options))
+
+
+# TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
+# HotSpot waits at least 300 ms for such threads unless told otherwise.
+_PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
+_supported: dict[tuple, bool] = {}
+
+
+def _prompt_exit(timeout: float) -> tuple[str, ...]:
+    """
+    Returns the option that lets TLC exit as soon as it finishes, if this JVM accepts it.
+    Older JVMs refuse to start with an unknown option.
+    """
+    java = java_executable()
+    if java is None or not reproducible_launch():
+        return ()
+    try:
+        path = Path(java).resolve()
+        found = path.stat()
+    except OSError:
+        return ()
+    key = (path, found.st_ino, found.st_mtime_ns, launch_settings())
+    if key not in _supported:
+        # Like any launch, the probe keeps whatever the JVM writes out of the project.
+        try:
+            with TemporaryDirectory(prefix="pytest-tlaplus-") as work:
+                probe = subprocess.run([java, f"-Djava.io.tmpdir={work}", _PROMPT_EXIT, "-version"],
+                                       cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return ()
+        _supported[key] = probe.returncode == 0
+    return (_PROMPT_EXIT,) if _supported[key] else ()
+
+
 def tlc(
     name: str, *options: str, library: Path, work: Path, timeout: float, workers: int = 1,
+    jvm: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess, timing.Timing | None]:
     """
-    Runs TLC on the module `name` in `work`. The timing is None unless a caller measures
-    this context and the process reported every boundary.
+    Runs TLC on the module `name` in `work`, with the extra JVM options `jvm`. The timing is
+    None unless a caller measures this context and the process reported every boundary.
 
     Raises
         MissingTool: the jar or Java is absent.
         ToolError: the module does not parse, or another TLC version answered.
     """
-    arguments = ("-XX:+UseParallelGC", f"-DTLA-Library={library}", "-cp", jar(), "tlc2.TLC",
-                 "-workers", str(workers), *options, name)
+    arguments = ("-XX:+UseParallelGC", *_prompt_exit(timeout), *jvm, f"-DTLA-Library={library}",
+                 "-cp", jar(), "tlc2.TLC", "-workers", str(workers), *options, name)
     measurement = None
     if timing._runs.get() is None:
         result = java(*arguments, work=work, timeout=timeout, operation="TLC")

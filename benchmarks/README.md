@@ -49,7 +49,9 @@ and `BENCH_STEPS`, then run `python -m pytest` in `benchmarks/suite`.
 | CPU s, CPU util | `getrusage(RUSAGE_CHILDREN)` user and system time of every reaped descendant, divided by wall time |
 | peak RSS MB, peak JVMs | Sum over the process tree, sampled every 50 ms with psutil |
 
-Each check starts two JVMs and rebuilds the full state graph. Nothing is
-shared between tests. Sampling can miss very short processes, so peak RSS and
-JVM counts are lower bounds. CPU time is exact. Close other workloads first,
-and use `--repeat` before comparing runs from different revisions.
+Each pytest process builds a graph once, in its first test, and later tests
+reuse it. Only that first test has TLC runs, so the TLC columns describe the
+cold build and `max` shows its latency. Sampling can miss very short processes,
+so peak RSS and JVM counts are lower bounds. CPU time is exact. Close other
+workloads first, and use `--repeat` before comparing runs from different
+revisions.

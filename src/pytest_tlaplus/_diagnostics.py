@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._graph import permitted
+from ._graph import permitted, plain
 from ._matching import Match, avoiding, rejection_text
 from ._tools import ToolError
 
@@ -27,8 +27,8 @@ def _hidden_choices(result: Match, names: list[str]) -> dict:
         for name in names:
             values = (result.graph.nodes[state].values[name] for state in layer)
             # Opaque TLC terms are unhashable and Python equates False and 0.
-            distinct = {json.dumps(v, sort_keys=True): v for v in values}
-            choices[name] = [distinct[key] for key in sorted(distinct)]
+            distinct = {json.dumps(plain(v), sort_keys=True) for v in values}
+            choices[name] = [json.loads(key) for key in sorted(distinct)]
         hidden.append(choices)
         unanimous.append({k: vs[0] for k, vs in choices.items() if len(vs) == 1})
     return dict(hidden_values=hidden, unanimous=unanimous)
@@ -41,7 +41,7 @@ def _example(result: Match, states: tuple[str, ...], actions: tuple[str, ...] | 
             next(name for a, name, b in gap if a == source and b == target)
             for gap, source, target in zip(result.edges, states, states[1:])
         )
-    return dict(states=[result.graph.nodes[key].values for key in states], actions=list(actions))
+    return dict(states=[result.graph.nodes[key].copy_values() for key in states], actions=list(actions))
 
 
 def _scalar(value):

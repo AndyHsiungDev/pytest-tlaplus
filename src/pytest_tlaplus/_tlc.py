@@ -4,7 +4,7 @@ import re
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +34,8 @@ class Search:
     distinct: int
     counterexample: tuple[str, ...]
     dependencies: dict[str, str]
+    # Every module TLC parsed, including standard ones from the jar.
+    modules: frozenset[str] = frozenset()
 
 
 def _read_search(
@@ -153,18 +155,20 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, timeout: float = 30, workers: int = 1,
-    revisions: dict[Path, int] | None = None,
+    revisions: dict[Path, int] | None = None, jvm: tuple[str, ...] = (),
 ) -> Search:
     if revisions is None:
         revisions = _snapshot(module)
     result, measurement = _tools.tlc(
         name, *([] if standalone else ["-deadlock"]), *options,
-        library=module.absolute().parent, work=work, timeout=timeout, workers=workers,
+        library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
     dependencies = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
         _standalone_failure(result, work / f"{name}.cfg", workers)
     search = _read_search(result, invariant, dependencies)
+    parsed = re.findall(r"^Parsing file (.+)$", result.stdout, re.M)
+    search = replace(search, modules=frozenset(Path(path).stem for path in parsed))
     runs = timing._runs.get()
     if runs is not None:
         if measurement is None:

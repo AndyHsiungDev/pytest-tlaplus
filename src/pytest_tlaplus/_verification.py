@@ -75,7 +75,7 @@ class Verification:
                 result = self.contract._verify(
                     recording.rows, scenario=self.scenario, fault=self.fault, labels=recording.labels
                 )
-                profile["dependencies"] = result.graph.dependencies
+                profile["dependencies"] = dict(result.graph.dependencies)
             if outcome.profile is not None and outcome.profile != profile:
                 raise ToolError("Model revision changed between generated examples")
         except (ObligationError, TraceMismatch, ValueError, ToolError) as exc:
@@ -85,7 +85,7 @@ class Verification:
                 return
             result = getattr(exc, "result", None)
             if result is not None and profile is not None:
-                profile["dependencies"] = result.graph.dependencies
+                profile["dependencies"] = dict(result.graph.dependencies)
             record = self._describe(result, recording, profile, exc)
             self._coverage(result, profile, record["message"])
             if self.generated and not isinstance(exc, ToolError):
@@ -165,7 +165,7 @@ class Verification:
                     recording.rows, labels=recording.labels,
                     monitor=scenario.violates if scenario else None,
                 )
-                profile["dependencies"] = result.graph.dependencies
+                profile["dependencies"] = dict(result.graph.dependencies)
         except (ValueError, ToolError) as exc:
             record = self._describe(None, recording, profile, exc)
             self._coverage(None, profile, record["message"])

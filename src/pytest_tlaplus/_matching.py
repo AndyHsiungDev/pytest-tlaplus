@@ -61,8 +61,8 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
     for _, action, target in candidates:
         node = graph.nodes[target]
         if not node.failed & required:
-            key = action, json.dumps(node.row, sort_keys=True)
-            alternatives[key] = dict(action=action, row=node.row)
+            key = action, json.dumps(dict(node.row), sort_keys=True)
+            alternatives[key] = dict(action=action, row=dict(node.row))
 
     failures = []
     universal = required if selected else frozenset()
@@ -70,7 +70,7 @@ def _rejection(graph, rows, index, fields, required, previous, candidates, selec
         node = graph.nodes[target]
         failed = node.failed & required
         universal &= failed
-        failures.append(dict(action=action, row=node.row, failed=sorted(failed)))
+        failures.append(dict(action=action, row=dict(node.row), failed=sorted(failed)))
 
     details = dict(
         observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None,
@@ -175,7 +175,7 @@ def _complete(result: Match) -> None:
     witness. The order follows state contents, because fingerprints differ between runs.
     """
     order = {
-        state: json.dumps(result.graph.nodes[state].values, sort_keys=True)
+        state: json.dumps(result.graph.nodes[state].copy_values(), sort_keys=True)
         for state in set().union(*result.layers)
     }
     for i in reversed(range(len(result.edges))):
