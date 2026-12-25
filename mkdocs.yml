@@ -16,6 +16,7 @@ nav:
       - Regression workflow: regression.md
       - Bounded search: bounded-search.md
   - Project:
+      - Benchmarks: benchmarks.md
       - Release acceptance tests: roadmap.md
 
 exclude_docs: |
