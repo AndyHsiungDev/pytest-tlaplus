@@ -33,6 +33,18 @@ class MissingTool(ToolError):
     """The configured jar or Java executable is absent."""
 
 
+def _whole(path: str, name: str) -> str:
+    """
+    Returns a path that Java can search as one.
+
+    Raises
+        ToolError: the path holds a path separator, where Java would split it.
+    """
+    if os.pathsep in path:
+        raise ToolError(f"Move {name}. Java cannot load it while its path contains {os.pathsep!r}")
+    return path
+
+
 def jar() -> str:
     """
     Resolves the jar named by TLA2TOOLS_JAR.
@@ -53,10 +65,7 @@ def jar() -> str:
         raise MissingTool(_JAR) from exc
     except OSError as exc:
         raise ToolError(f"Cannot access TLA2TOOLS_JAR: {exc}") from exc
-    # Java would split the path there and could load another jar.
-    if os.pathsep in resolved:
-        raise ToolError(f"Move tla2tools.jar. Java cannot load it while its path contains {os.pathsep!r}")
-    return resolved
+    return _whole(resolved, "tla2tools.jar")
 
 
 @contextmanager
@@ -169,17 +178,19 @@ def export_declarations(module: Path, *, timeout: float) -> str:
 
     Raises
         MissingTool: the jar or Java is absent.
-        ToolError: the module does not parse, or the export fails.
+        ToolError: the module cannot be read or does not parse, or the export fails.
     """
     library = module.absolute().parent
+    folder = _whole(str(library), module.name)
     with TemporaryDirectory(prefix="pytest-tlaplus-sany-") as directory:
         work = Path(directory)
-        result = java(*QUICK, "-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", str(library),
+        result = java(*QUICK, "-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", folder,
                       module.name, work=work, timeout=timeout, operation="SANY variable discovery",
                       stderr=subprocess.PIPE)
-        if not result.returncode:
+        if result.stdout and not result.returncode:
             return result.stdout
-        # The exporter drops the position of a syntax error. SANY itself prints it.
+        # The exporter drops the position of a syntax error, and says nothing about a module
+        # that it cannot open. SANY itself names both.
         check_syntax(module.stem, library=library, work=work, timeout=timeout)
     raise ToolError(f"SANY variable discovery failed (exit {result.returncode})",
                     transcript=(result.stderr or "") + result.stdout)

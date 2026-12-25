@@ -272,6 +272,18 @@ def test_a_jar_path_that_java_would_split_is_refused(tmp_path, monkeypatch):
         variables(gate(tmp_path).module)
 
 
+def test_a_model_path_that_java_would_split_is_refused(tmp_path):
+    folder = tmp_path / f"run-12{os.pathsep}30"
+    folder.mkdir()
+    with pytest.raises(ToolError, match=f"Move Gate.tla. .* path contains '{os.pathsep}'"):
+        variables(gate(folder).module)
+
+
+def test_a_module_that_sany_cannot_open_is_named(tmp_path):
+    with pytest.raises(ToolError, match="Cannot find the specified file Gate.tla"):
+        variables(tmp_path / "Gate.tla")
+
+
 def test_wrong_tlc_version_is_not_a_missing_tool(tmp_path, monkeypatch):
     model = gate(tmp_path)
     run = subprocess.run
