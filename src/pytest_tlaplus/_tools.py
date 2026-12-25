@@ -201,6 +201,17 @@ def launch_settings() -> tuple[str | None, ...]:
                  for name in ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))
 
 
+def reproducible_launch() -> bool:
+    """
+    Whether the environment alone decides which java runs and with which options. A
+    relative PATH entry resolves against each launch's work directory, and an option
+    argument file can change while its name stays the same.
+    """
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    options = launch_settings()[1:]
+    return all(os.path.isabs(e) for e in entries) and not any("@" in v for v in options if v)
+
+
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
 # HotSpot waits at least 300 ms for such threads unless told otherwise.
 _PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
@@ -213,7 +224,7 @@ def _prompt_exit(timeout: float) -> tuple[str, ...]:
     Older JVMs refuse to start with an unknown option.
     """
     java = java_executable()
-    if java is None:
+    if java is None or not reproducible_launch():
         return ()
     try:
         path = Path(java).resolve()

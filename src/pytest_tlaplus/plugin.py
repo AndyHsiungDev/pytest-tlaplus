@@ -161,9 +161,16 @@ def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
         pytest.fail(str(exc), pytrace=False)
 
 
+# A session started inside a test, as pytester does, must not see that test's graphs,
+# from loading its first conftest files to its end.
+@pytest.hookimpl(wrapper=True)
+def pytest_load_initial_conftests():
+    with _graph.caching(None):
+        return (yield)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_cmdline_main(config: pytest.Config):
-    # A session started inside a test, as pytester does, must not see that test's graphs.
     with _graph.caching(None):
         return (yield)
 

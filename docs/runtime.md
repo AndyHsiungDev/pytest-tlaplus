@@ -21,25 +21,27 @@ checks the exported states, initial choices, action labels, edges and search
 summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
 
+SANY and TLC read a copy of the model's directory taken when the build starts,
+so the graph comes from exactly that text. After TLC finishes, every module it
+read must still hold the same text in the model's directory, or the check
+gives a `ToolError` instead of a verdict.
+
 Within one pytest session, marked tests reuse a graph that TLC has already
 built for the same inputs:
 
-- the module path, the contents and file times of every `.tla` file in its
-  directory, and the directory itself, which changes when a file is added or removed
+- the module path and the text of every `.tla` file in its directory
 - the configuration, fields, required predicates and timeout
 - the TLA+ tools jar and the Java executable
 - `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`
 
-A graph is kept only if TLC started from the files that its key names. Writing
-to a model file builds a new graph, even if the text is unchanged. Failed
-builds are never reused, and a shared graph is read-only. TLC runs for every
-check when:
+Failed builds are never reused, and a shared graph is read-only. TLC runs for
+every check when:
 
 - the model directory, a field or a predicate uses `RandomElement`, `TLCGet`,
   `TLCSet`, `JavaTime` or a similar operator, because the graph can differ between runs
 - the model directory holds a `.class` file, because a Java override of a module
   operator can read anything at run time
-- a JVM option variable names an argument file with `@`
+- `PATH` has a relative entry, or a JVM option variable names an argument file with `@`
 - a file in the model directory cannot be read
 
 Each xdist worker keeps its own graphs. A session that a test starts, as
@@ -181,9 +183,7 @@ model or an observer that misses a write can hide a defect.
 
 A graph that the session has not built yet launches SANY and TLC separately.
 Large graphs require memory for all reachable states and transitions, once per
-xdist worker. Generated cases and later tests reuse the graph. File revisions
-detect ordinary edits during a run, but not another process that replaces a
-module and restores the original before TLC finishes.
+xdist worker. Generated cases and later tests reuse the graph.
 A timeout or unexpected TLC output raises `ToolError` and leaves the trace unresolved.
 
 ## Supported input

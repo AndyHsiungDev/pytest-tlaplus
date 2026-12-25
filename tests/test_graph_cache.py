@@ -1,5 +1,6 @@
 """A session reuses TLC graphs only while every input that shapes them is unchanged."""
 
+import os
 import pickle
 from collections import Counter
 
@@ -8,6 +9,7 @@ import pytest
 from pytest_tlaplus import Contract, TraceMismatch, _diagnostics, _graph, _tools
 from pytest_tlaplus._graph import GraphCache, caching
 from pytest_tlaplus._recorder import Recording
+from pytest_tlaplus import _tlc
 from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
 from tests.gate import gate
@@ -104,9 +106,9 @@ def test_6_restored(tla):
     output = result.stdout.str()
     assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in output
     assert output.count("ToolError: Gate.tla\n***Parse Error***") == 2
-    # Only the unchanged model reuses a graph. A broken model is parsed again every time,
-    # and rewriting a file builds again even if its text is unchanged.
-    assert launches == {"tlc": 3, "export_declarations": 5}
+    # The unchanged and restored models reuse the first graph. A broken model is parsed
+    # again every time.
+    assert launches == {"tlc": 2, "export_declarations": 4}
 
 
 def test_changed_launch_settings_and_java_overrides_build_again(pytester, launches):
@@ -142,6 +144,13 @@ def test_an_untracked_nested_session_runs_tlc_itself(pytester, launches):
     gate(pytester.path)
     nested = pytester.path / "nested"
     nested.mkdir()
+    (nested / "conftest.py").write_text(f"""
+from pathlib import Path
+from pytest_tlaplus import Contract
+
+Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
+         config=Path({str(pytester.path / "Gate.cfg")!r})).check([{{"visits": 0}}, {{"visits": 1}}])
+""")
     (nested / "test_direct.py").write_text(f"""
 from pathlib import Path
 from pytest_tlaplus import Contract
@@ -170,8 +179,8 @@ def test_outer(tla, pytester):
 """)
     pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", "test_trace.py").assert_outcomes(passed=1)
     # The outer test builds once and reuses it for its trace. The nested session builds
-    # again while it collects and while its test runs.
-    assert launches["tlc"] == 3
+    # again in its conftest, while it collects and while its test runs.
+    assert launches["tlc"] == 4
 
 
 def test_runtime_operators_and_argument_files_are_not_cached(tmp_path, monkeypatch):
@@ -183,16 +192,44 @@ def test_runtime_operators_and_argument_files_are_not_cached(tmp_path, monkeypat
     assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
 
 
-def test_java_is_found_only_where_a_launch_would_find_it(tmp_path, monkeypatch):
-    local = tmp_path / "bin" / "java"
-    local.parent.mkdir()
-    local.write_text("#!/bin/sh\n")
-    local.chmod(0o755)
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("PATH", "bin")
-    assert _tools.java_executable() is None
-    monkeypatch.setenv("PATH", str(local.parent))
-    assert _tools.java_executable() == str(local)
+def test_relative_path_entries_skip_reuse_and_a_versioned_java_home_does_not(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    settings = contract._settings
+    path = os.environ["PATH"]
+    monkeypatch.setenv("JAVA_HOME", str(tmp_path / "openjdk@23"))
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is not None
+    monkeypatch.setenv("PATH", "../bin" + os.pathsep + path)
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
+    assert _tools._prompt_exit(30) == ()
+
+
+def test_a_graph_comes_from_the_modules_as_they_were_when_the_build_began(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    module = contract.module
+    original = module.read_text()
+    swapped = tmp_path.with_name(tmp_path.name + "-swapped")
+    tight = original.replace("visits < MaxVisits", "visits < 1")
+    real_run = _tlc._run
+
+    def run_while_swapped(*args, **kwargs):
+        # Another process replaces the whole directory and restores it before TLC returns.
+        tmp_path.rename(swapped)
+        tmp_path.mkdir()
+        (tmp_path / "Gate.tla").write_text(tight)
+        try:
+            return real_run(*args, **kwargs)
+        finally:
+            (tmp_path / "Gate.tla").unlink()
+            tmp_path.rmdir()
+            swapped.rename(tmp_path)
+
+    monkeypatch.setattr(_tlc, "_run", run_while_swapped)
+    cache = GraphCache()
+    with caching(cache):
+        contract.check([{"visits": 0}, {"visits": 1}, {"visits": 2}])
+        monkeypatch.undo()
+        contract.check([{"visits": 0}, {"visits": 1}, {"visits": 2}])
+    assert module.read_text() == original
 
 
 def test_the_exit_option_is_probed_again_when_launch_settings_change(monkeypatch):
