@@ -29,3 +29,18 @@ def test_a_jvm_that_started_after_its_own_search_is_not_a_measurement(tmp_path):
     result, measurement = timed(f"print({chr(10).join(lines)!r})", tmp_path, 30)
     assert result.returncode == 0 and result.stdout.splitlines() == lines
     assert measurement is None
+
+
+def test_tlc_exits_without_waiting_for_its_rmi_listener():
+    from pytest_tlaplus.timing import measure_tlc
+    from tests.test_delivery import DELIVERY, STATES
+
+    probe = subprocess.run(["java", "-XX:UserThreadWaitAttemptsAtExit=0", "-version"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if probe.returncode:
+        pytest.skip("This JVM always waits for threads in native code at exit")
+    with measure_tlc() as runs:
+        DELIVERY.check([STATES["S"], STATES["C"]])
+    run, = runs
+    # Otherwise HotSpot waits at least 300 ms for the listener after TLC finishes.
+    assert run.total_ns - run.before_search_ns - run.search_ns < 300_000_000

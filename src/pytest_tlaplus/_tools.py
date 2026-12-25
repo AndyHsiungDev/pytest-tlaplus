@@ -178,6 +178,12 @@ def export_declarations(module: Path, *, timeout: float) -> str:
                     transcript=(result.stderr or "") + result.stdout)
 
 
+# TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
+# HotSpot waits at least 300 ms for such threads unless told otherwise. JVMs without the
+# option ignore it.
+_PROMPT_EXIT = ("-XX:+IgnoreUnrecognizedVMOptions", "-XX:UserThreadWaitAttemptsAtExit=0")
+
+
 def tlc(
     name: str, *options: str, library: Path, work: Path, timeout: float, workers: int = 1,
 ) -> tuple[subprocess.CompletedProcess, timing.Timing | None]:
@@ -189,8 +195,8 @@ def tlc(
         MissingTool: the jar or Java is absent.
         ToolError: the module does not parse, or another TLC version answered.
     """
-    arguments = ("-XX:+UseParallelGC", f"-DTLA-Library={library}", "-cp", jar(), "tlc2.TLC",
-                 "-workers", str(workers), *options, name)
+    arguments = ("-XX:+UseParallelGC", *_PROMPT_EXIT, f"-DTLA-Library={library}", "-cp", jar(),
+                 "tlc2.TLC", "-workers", str(workers), *options, name)
     measurement = None
     if timing._runs.get() is None:
         result = java(*arguments, work=work, timeout=timeout, operation="TLC")
