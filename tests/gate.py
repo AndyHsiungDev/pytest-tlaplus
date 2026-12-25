@@ -3,6 +3,7 @@ import shutil
 from pathlib import Path
 
 from pytest_tlaplus import Contract
+from pytest_tlaplus._reuse import Key, identify
 
 
 def gate(tmp_path: Path, **options) -> Contract:
@@ -29,6 +30,11 @@ def own_jar(monkeypatch, folder: Path) -> Path:
     jar = Path(shutil.copy(os.environ["TLA2TOOLS_JAR"], folder))
     monkeypatch.setenv("TLA2TOOLS_JAR", str(jar))
     return jar
+
+
+def key(contract: Contract) -> Key | None:
+    """What a check of the contract would look for among the kept graphs."""
+    return identify(contract.module, contract._settings, contract.fields, ())
 
 
 def visits(*values: int) -> list[dict[str, int]]:

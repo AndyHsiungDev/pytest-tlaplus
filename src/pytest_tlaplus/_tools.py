@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import timing
+from ._watch import Revision, Watch, read
 
 _VERSION = "Version 2.19 of 08 August 2024"
 _JAR = "Set TLA2TOOLS_JAR to the path of tla2tools.jar from TLA+ tools 1.7.4"
@@ -82,7 +83,7 @@ def copy_released_jar(folder: Path) -> str | None:
     """
     copy = folder / "tla2tools.jar"
     try:
-        content = Path(jar()).read_bytes()
+        content, _ = read(jar())
         copy.write_bytes(content)
     except (OSError, ToolError):
         return None
@@ -284,18 +285,22 @@ _STATED_OPTION = re.compile(
 )
 
 
-def _revision(path: str) -> tuple[int, ...]:
-    found = os.stat(path)
-    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
-
-
 @lru_cache
-def _released(jar: str, revision: tuple[int, ...]) -> bool:
-    """The revision makes the cache notice a new file at the same path."""
-    return sha256(Path(jar).read_bytes()).hexdigest() == _RELEASE
+def _released(jar: str, revision: Revision) -> bool:
+    """
+    Whether this revision of the file is the released jar.
+
+    Raises
+        OSError: the file cannot be read, or another revision has taken its place.
+    """
+    content, found = read(jar)
+    if found != revision:
+        # The cache would keep the answer for a file that nobody has read.
+        raise OSError(f"{jar} changed")
+    return sha256(content).hexdigest() == _RELEASE
 
 
-def toolchain() -> tuple | None:
+def toolchain(watch: Watch) -> tuple | None:
     """
     Identifies the java and the environment in which a launch would run the released TLC now.
     Returns None if one of the tools is missing, or if a launch can depend on something
@@ -305,16 +310,19 @@ def toolchain() -> tuple | None:
     """
     folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
     options = " ".join(os.environ.get(name, "") for name in _JVM_OPTIONS).split()
-    java = shutil.which("java")
-    if (java is None or not all(map(os.path.isabs, folders))
-            or not all(map(_STATED_OPTION.fullmatch, options))):
+    if not all(map(os.path.isabs, folders)) or not all(map(_STATED_OPTION.fullmatch, options)):
         return None
     try:
         path = jar()
+        folder = os.path.dirname(path)
+        watch.add(folder)
         # The manifest of the jar adds this sibling to the class path.
-        companion = os.path.join(os.path.dirname(path), "CommunityModules.jar")
-        if os.path.exists(companion) or not _released(path, _revision(path)):
+        if (os.path.lexists(os.path.join(folder, "CommunityModules.jar"))
+                or not _released(path, watch.add(path))):
             return None
-        return _revision(java), tuple(map(os.environ.get, _SETTINGS))
+        # A java can appear in an earlier folder of PATH and no revision shows it. This look
+        # is the last one, so everything else is still watched when it happens.
+        java = shutil.which("java")
+        return java and (watch.add(java), tuple(map(os.environ.get, _SETTINGS)))
     except (OSError, ToolError):
         return None

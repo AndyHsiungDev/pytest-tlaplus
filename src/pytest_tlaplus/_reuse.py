@@ -13,12 +13,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
-from . import _graph, _tlc, _tools
+from . import _graph, _tools
 from ._config import TraceConfig
 from ._graph import Graph
 from ._store import Store
 from ._tlc import Search
 from ._tools import ToolError
+from ._watch import Watch
 
 Sources = tuple[tuple[str, str], ...]
 
@@ -84,6 +85,10 @@ _RUNTIME = re.compile(rb"RandomElement|RandomSubset|RandomSetOfSubsets|TLCGet|TL
 # The standard modules that hold no other operator of that kind. TLC tells which modules it
 # took from its jar. One that is not listed here can differ on every run, as Randomization does.
 _STANDARD = {"Bags", "FiniteSets", "Integers", "Naturals", "RealTime", "Reals", "Sequences", "TLC"}
+_LOADABLE = re.compile(r"(?i).*\.(tla|class)")
+# How often a check looks at its inputs before it gives up on a kept graph. Other files next to
+# them can come and go all the time, and another look is much shorter than a TLC run.
+_LOOKS = 10
 
 
 # Each check reads the models again. Only the work on a text that it has seen is saved.
@@ -102,29 +107,31 @@ def _plain(folder: Path) -> bool:
     return all(path.isascii() and os.pathsep not in path for path in paths)
 
 
-def _sources(library: Path, copy: Path | None = None) -> Sources | None:
+def _sources(library: Path, watch: Watch, copy: Path | None = None) -> Sources | None:
     """
     Returns the name and digest of each module in `library`, and writes the same text to
     `copy` if given. Returns None if a file cannot be read or written, or if TLC could load
-    something there that a digest cannot pin: a Java override of a module operator, which
-    can read anything at run time, a module whose name differs only in letter case, a link
-    or a folder in place of a module, or a module that uses runtime operators.
+    something there that a digest cannot pin: Java code, which can read anything at run
+    time, a module whose name differs only in letter case, a link or a folder in place of a
+    module, or a module that uses runtime operators.
     """
     sources = []
     try:
+        watch.add(library)
         with os.scandir(library) as entries:
             for entry in entries:
-                if not entry.name.lower().endswith((".tla", ".class")):
+                if not _LOADABLE.fullmatch(entry.name):
                     continue
                 if not entry.name.endswith(".tla") or not entry.is_file(follow_symlinks=False):
                     return None
-                with open(entry, "rb", buffering=0) as file:
-                    content = file.read()
+                content = watch.read(entry)
                 digest = _digest(content)
                 if digest is None:
                     return None
                 if copy is not None:
-                    (copy / entry.name).write_bytes(content)
+                    # Two names can be the same one where the copy goes.
+                    with open(copy / entry.name, "xb") as file:
+                        file.write(content)
                 sources.append((entry.name, digest))
     except OSError:
         return None
@@ -135,20 +142,22 @@ def identify(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
 ) -> Key | None:
     """
-    Names the graph that TLC would build now. Returns None when the graph may differ
-    between runs or its inputs cannot be read, so the caller runs TLC as if there were no
-    cache and reports any error the same way.
+    Names the graph that TLC would build from the inputs of one moment. Returns None when
+    the graph may differ between runs or its inputs cannot be read, so the caller runs TLC
+    as if there were no cache and reports any error the same way.
     """
     library = module.absolute().parent
     shape = settings.init, settings.next, settings.constants
     expressions = " ".join((*shape, *fields, *rules)).encode()
-    # The files can change one after the other, and the tools with them. `load` lists the
-    # files once more after the tools, so all of them were in place together.
-    sources, tools = _sources(library), _tools.toolchain()
-    if sources is None or tools is None or _digest(expressions) is None or not _plain(library):
-        return None
-    # The requested name, not the target of a link, so SANY still checks the module name.
-    return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
+    for _ in range(_LOOKS):
+        watch = Watch()
+        sources, tools, plain = _sources(library, watch), _tools.toolchain(watch), _plain(library)
+        if watch.unchanged():
+            if sources is None or tools is None or not plain or _digest(expressions) is None:
+                return None
+            # The requested name, not the target of a link, so SANY still checks the module name.
+            return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
+    return None
 
 
 def load(
@@ -180,8 +189,6 @@ def load(
         if waited:
             # Every input can have changed since.
             return load(module, settings, fields, rules, timeout=timeout)
-    if _sources(module.absolute().parent) != key.sources:
-        return _graph.build(module, settings, fields, rules, timeout=timeout)
     cache.put(key, graph)
     return graph
 
@@ -201,20 +208,18 @@ def _build_shared(
     """
     Runs SANY and TLC on a copy of the module's directory and from a copy of the jar, so
     that the graph comes from exactly what `key` names, and keeps the graph for later
-    checks. The tools run in place if the copies turn out to be anything else.
+    checks. If anything else could have shaped it, the tools run in place instead.
 
     Raises
-        ToolError: the graph cannot be built, or TLC read a module that changed in the
-            directory, or a standard module that the directory now overrides.
+        ToolError: the graph cannot be built, or the directory no longer holds what TLC read.
     """
-    source = module.absolute().parent.resolve()
-    before = _tlc._snapshot(module)
+    source, copied = module.absolute().parent.resolve(), Watch()
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         library, tools, work = (Path(directory, name) for name in ("model", "tools", "work"))
         for folder in (library, tools, work):
             folder.mkdir()
         jar = _tools.copy_released_jar(tools)
-        if _sources(source, library) != key.sources or jar is None or not _plain(library):
+        if _sources(source, copied, library) != key.sources or jar is None or not _plain(library):
             return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
         parsed = key.module, key.sources, key.tools
         try:
@@ -223,46 +228,45 @@ def _build_shared(
                                      timeout=timeout, names=cache.names.get(parsed))
         except ToolError as exc:
             raise _relocated(exc, library, source) from exc
-    _confirm(module, source, before, dump.search, key.sources)
+    _confirm(module, source, copied, dump.search)
+    if _tools.toolchain(Watch()) != key.tools:
+        # The java cannot be copied, so another one can have run.
+        return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
     graph = _graph.decode(dump, key.fields, key.rules)
-    # Another java can have run than the one that the key names.
-    if _tools.toolchain() == key.tools:
-        cache.names[parsed] = dump.variables
-        if dump.search.standard <= _STANDARD:
-            cache.put(key, graph)
-            if cache.store is not None:
-                cache.store.write(key, dump)
+    cache.names[parsed] = dump.variables
+    if dump.search.standard <= _STANDARD:
+        cache.put(key, graph)
+        if cache.store is not None:
+            cache.store.write(key, dump)
     return graph
 
 
-def _confirm(
-    module: Path, source: Path, before: dict[Path, int], search: Search, copied: Sources,
-) -> None:
+def _confirm(module: Path, source: Path, copied: Watch, search: Search) -> None:
     """
     Holds a build from a copy to the checks that a build in place gets: every module that
-    TLC read keeps its revision and text, and no module appears that TLC would have read
-    instead.
+    TLC read is unchanged, and nothing appeared that TLC would have read instead.
 
     Raises
-        ToolError: the directory moved or got a file that a copy cannot reproduce, or such a
-            module changed, vanished or appeared.
+        ToolError: the directory moved, or one of these files changed, vanished or appeared.
     """
-    if module.absolute().parent.resolve() != source or _sources(source) is None:
+    if module.absolute().parent.resolve() != source:
         raise ToolError(f"TLA+ module directory changed during verification: {source}")
-    for name in sorted(search.standard):
-        # TLC took this module from its jar. A sibling of that name would win now.
-        path = source / f"{name}.tla"
+    read = {module.name, *search.dependencies}
+    # TLC took these from its jar. A sibling of the same name would win now.
+    standard = {f"{name}.tla" for name in search.standard}
+    overrides = {str(Path(name).with_suffix(".class")) for name in read | standard}
+    for name in sorted(standard | overrides):
+        path = source / name
         if path.exists():
-            raise ToolError(f"Unexpected imported module: {path}")
-    digests = dict(copied)
-    for name in sorted({module.name, *search.dependencies}):
+            kind = "Java override" if name in overrides else "imported module"
+            raise ToolError(f"Unexpected {kind}: {path}")
+    for name in sorted(read):
         path = source / name
         try:
-            content = path.read_bytes()
-            changed = path.stat().st_ctime_ns != before.get(path)
+            changed = copied.changed(path)
         except OSError as exc:
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
-        if changed or sha256(content).hexdigest() != digests.get(name):
+        if changed:
             raise ToolError(f"Imported module changed during verification: {path}")
 
 

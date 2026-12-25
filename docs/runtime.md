@@ -40,12 +40,16 @@ already built for the same inputs:
   `_JAVA_OPTIONS` and the locale
 
 Every check reads the model files again, so an edit takes effect in the next
-test. To build such a graph, SANY and TLC read a copy of the model's `.tla`
-files and run from a copy of `tla2tools.jar`, so the graph comes from exactly
-the inputs that identify it. Like a build in place, the check then gives a
-`ToolError` instead of a verdict if a module that TLC read changed during the
-run, or if a module appeared that TLC would have read instead. Failed builds are
-never kept, and tests cannot change a graph that they share. The
+test. If a file or a tool changes while a check looks at them, it looks at all of
+them again, so it never mixes two versions.
+
+To build such a graph, SANY and TLC read a copy of the model's `.tla` files and run
+from a copy of `tla2tools.jar`, so the graph comes from exactly the inputs that
+identify it. Java cannot be copied. If it or its options change during the run, TLC
+runs again on the original files and the graph is not kept. The check gives a
+`ToolError` instead of a verdict if a module that TLC read changed in the meantime,
+or if a module or a Java override appeared that TLC would have loaded. Failed builds
+are never kept, and tests cannot change a graph that they share. The
 [benchmarks](benchmarks.md) show what reuse saves.
 
 ### Where graphs are kept
@@ -81,7 +85,7 @@ tests also run TLC each time when:
   `RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or a similar operator, because the
   graph can differ between runs
 - the model extends `Randomization` or `Toolbox`, for the same reason
-- the model directory holds a `.class` file, because a Java override of a module
+- the model directory holds a `.class` file, because Java code that replaces an
   operator can read anything at run time
 - there is a `CommunityModules.jar` next to `tla2tools.jar`, because TLC loads such
   overrides from it. Keep `tla2tools.jar` in a directory of its own to reuse graphs
@@ -93,7 +97,7 @@ tests also run TLC each time when:
 - `PATH` has a relative entry, or a JVM option variable holds anything but heap,
   stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
   an agent or a flags file
-- a file in the model directory cannot be read
+- a `.tla` file in the model directory cannot be read
 
 ## Choosing bounds
 

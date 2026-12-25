@@ -17,6 +17,7 @@ from ._config import TraceConfig
 from ._projection import Projection, Scalar, literal
 from ._tlc import Search
 from ._tools import ToolError
+from ._watch import Revision
 
 
 def _value(text: str) -> Scalar | dict[str, str]:
@@ -321,7 +322,7 @@ def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph
 
 def export(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
-    work: Path, *, timeout: float, revisions: dict[Path, int] | None = None,
+    work: Path, *, timeout: float, revisions: dict[Path, Revision] | None = None,
     names: tuple[str, ...] | None = None,
 ) -> Dump:
     """

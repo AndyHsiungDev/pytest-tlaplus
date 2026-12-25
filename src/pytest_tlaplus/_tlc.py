@@ -12,13 +12,14 @@ from tempfile import TemporaryDirectory
 from . import _tools, timing
 from ._config import TraceConfig
 from ._tools import ToolError
+from ._watch import Revision, revision
 
 
-def _snapshot(module: Path) -> dict[Path, int]:
+def _snapshot(module: Path) -> dict[Path, Revision]:
     library = module.parent.resolve()
     try:
         return {
-            library / path.name: path.stat().st_ctime_ns
+            library / path.name: revision(path)
             for path in library.glob("*.tla") if path.is_file()
         }
     except OSError as exc:
@@ -155,7 +156,7 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, timeout: float = 30, workers: int = 1,
-    revisions: dict[Path, int] | None = None, jvm: tuple[str, ...] = (),
+    revisions: dict[Path, Revision] | None = None, jvm: tuple[str, ...] = (),
 ) -> Search:
     if revisions is None:
         revisions = _snapshot(module)
@@ -196,7 +197,7 @@ def _dependencies(output, module, work, name, siblings):
             raise ToolError(f"Unexpected imported module: {path}")
         try:
             content = path.read_bytes()
-            if path.stat().st_ctime_ns != siblings[path]:
+            if revision(path) != siblings[path]:
                 raise ToolError(f"Imported module changed during verification: {path}")
         except OSError as exc:
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc

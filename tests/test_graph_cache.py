@@ -15,8 +15,9 @@ from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _re
 from pytest_tlaplus._recorder import Recording
 from pytest_tlaplus._reuse import GraphCache, caching, identify
 from pytest_tlaplus._tlc import standalone
+from pytest_tlaplus._watch import Watch
 from pytest_tlaplus.coverage import explore
-from tests.gate import gate, own_jar, visits
+from tests.gate import gate, key, own_jar, visits
 from tests.test_diagnostics import GATE
 from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
 
@@ -399,7 +400,7 @@ def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
     ("is restored", "Imported module changed during verification"),
     ("disappears", "Cannot read imported module"),
     ("shadows a standard module", "Unexpected imported module"),
-    ("gets a Java override", "directory changed during verification"),
+    ("gets a Java override", "Unexpected Java override"),
 ])
 def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeypatch, event, message):
     module = tmp_path / "Public.tla"
@@ -422,26 +423,54 @@ def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeyp
         Contract(module, ("status", "decided")).check([PENDING, APPROVED])
 
 
-def test_an_import_that_changes_after_it_was_read_is_checked_as_it_is_now(tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["Unrelated.tla", "Unrelated.class", "notes.txt"])
+def test_an_unrelated_file_that_appears_during_a_build_does_not_matter(tmp_path, monkeypatch, name):
+    contract = gate(tmp_path)
+    # A model that holds this from the start would not be reused.
+    text = "---- MODULE Unrelated ----\nClock == JavaTime\n====\n"
+    wrap_tlc(monkeypatch, after=lambda result, work: put(tmp_path / name, text))
+    with caching(GraphCache()):
+        contract.check(visits(0, 1))
+
+
+def test_an_import_that_changes_while_a_check_looks_is_checked_as_it_is_now(tmp_path, monkeypatch):
     imported = gate(tmp_path)
     original = imported.module.read_text()
     module = tmp_path / "Public.tla"
     module.write_text("---- MODULE Public ----\nEXTENDS Gate\n====\n")
     contract = Contract(module, ("visits",), config=imported.config)
-    cache = GraphCache()
-    find = cache.get
+    toolchain = _tools.toolchain
 
-    def tighten(key):
+    def tighten(watch):
+        # The files have been read by now.
         imported.module.write_text(original.replace("visits < MaxVisits", "visits < 1"))
-        return find(key)
+        return toolchain(watch)
 
-    with caching(cache):
+    with caching(GraphCache()):
         contract.check(visits(0, 1, 2))
         with monkeypatch.context() as patch, pytest.raises(TraceMismatch):
-            patch.setattr(cache, "get", tighten)
+            patch.setattr(_tools, "toolchain", tighten)
             contract.check(visits(0, 1, 2))
         # The graph of the edited text must not stand for the original.
         imported.module.write_text(original)
+        contract.check(visits(0, 1, 2))
+
+
+def test_a_model_that_changes_before_it_is_copied_is_checked_as_it_is_now(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    original, copy_jar = contract.module.read_text(), _tools.copy_released_jar
+
+    def tighten(folder):
+        # The model has been identified by now.
+        contract.module.write_text(original.replace("visits < MaxVisits", "visits < 1"))
+        return copy_jar(folder)
+
+    with caching(GraphCache()):
+        with monkeypatch.context() as patch, pytest.raises(TraceMismatch):
+            patch.setattr(_tools, "copy_released_jar", tighten)
+            contract.check(visits(0, 1, 2))
+        # The graph of the edited text must not stand for the original.
+        contract.module.write_text(original)
         contract.check(visits(0, 1, 2))
 
 
@@ -449,7 +478,7 @@ def test_a_module_that_vanishes_before_the_build_is_a_tool_error(tmp_path, monke
     contract = gate(tmp_path)
     toolchain = _tools.toolchain
     # The module is gone once the inputs are listed, right after it was found.
-    monkeypatch.setattr(_tools, "toolchain", lambda: contract.module.unlink(missing_ok=True) or toolchain())
+    monkeypatch.setattr(_tools, "toolchain", lambda watch: contract.module.unlink(missing_ok=True) or toolchain(watch))
     with caching(GraphCache()), pytest.raises(ToolError):
         contract.check([{"visits": 0}, {"visits": 1}])
 
@@ -503,7 +532,11 @@ def test_a_module_linked_from_elsewhere_is_refused_as_before(tmp_path):
 
 
 def reusable(contract):
-    return identify(contract.module, contract._settings, contract.fields, ()) is not None
+    return key(contract) is not None
+
+
+def put(path, text=""):
+    path.write_text(text)
 
 
 def relink(link, target):
@@ -576,16 +609,17 @@ def test_only_the_released_jar_is_copied(tmp_path, monkeypatch):
     assert _tools.copy_released_jar(folder) is None
 
 
-def test_a_graph_is_not_kept_if_java_changes_during_the_build(tmp_path, monkeypatch, launches):
+def test_a_graph_of_another_java_is_neither_used_nor_kept(tmp_path, monkeypatch, launches):
     contract = gate(tmp_path)
     with caching(GraphCache()):
         with monkeypatch.context() as patch:
             # The first launch is SANY, so TLC runs in the changed environment.
             wrap_tlc(patch, before=lambda: monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xmx512m"))
             contract.check(visits(0, 1))
+        assert launches["tlc"] == 2
         monkeypatch.delenv("JAVA_TOOL_OPTIONS")
         contract.check(visits(0, 1))
-    assert launches["tlc"] == 2
+    assert launches["tlc"] == 3
 
 
 def test_a_folder_named_like_a_standard_module_breaks_a_check_as_before(tmp_path):
@@ -623,7 +657,7 @@ def test_files_and_tools_that_change_together_are_not_mixed(tmp_path, monkeypatc
             if moment == "before the files are listed":
                 patch.setattr(_reuse, "_sources", lambda *args: change() or list_sources(*args))
             else:
-                patch.setattr(_tools, "toolchain", lambda: (toolchain(), change())[0])
+                patch.setattr(_tools, "toolchain", lambda watch: (toolchain(watch), change())[0])
             launched.clear()
             with pytest.raises(TraceMismatch):
                 contract.check(visits(0, 1, 2, 3))
@@ -642,7 +676,16 @@ def test_files_and_tools_that_change_together_are_not_mixed(tmp_path, monkeypatc
 ])
 def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
-    assert (_tools.toolchain() is not None) is stated
+    assert (_tools.toolchain(Watch()) is not None) is stated
+
+
+def test_a_copy_of_the_model_never_overwrites_a_file(tmp_path):
+    model, copy = tmp_path / "model", tmp_path / "copy"
+    for folder in (model, copy):
+        folder.mkdir()
+        gate(folder)
+    # Two names that differ only in letter case are one file on some file systems.
+    assert _reuse._sources(model, Watch(), copy) is None
 
 
 def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monkeypatch):
