@@ -2,7 +2,6 @@
 
 import errno
 import os
-import shlex
 import shutil
 import subprocess
 import sys
@@ -30,15 +29,21 @@ def test_visits(tla, values):
 
 
 @pytest.fixture
-def session(pytester, monkeypatch, tmp_path_factory):
+def session(pytester, tmp_path_factory):
     """Runs the walks in a new process and returns their outcomes and the number of TLC runs."""
-    folder = tmp_path_factory.mktemp("bin")
-    log, java = folder / "launches", folder / "java"
-    java.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(log))}\n'
-                    f'exec {shlex.quote(shutil.which("java"))} "$@"\n')
-    java.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    log = tmp_path_factory.mktemp("log") / "launches"
     gate(pytester.path)
+    # Every xdist worker loads this too.
+    pytester.makeconftest(f"""
+import sys
+
+def note(event, arguments):
+    if event == "subprocess.Popen":
+        with open({str(log)!r}, "a") as file:
+            print(arguments[1], file=file)
+
+sys.addaudithook(note)
+""")
     pytester.makepyfile(test_trace=WALKS)
 
     def run(*options):
@@ -207,26 +212,35 @@ def test_a_record_holds_no_environment_variable(tmp_path, folder, monkeypatch):
     assert b"visits" in content and b"hunter2" not in content
 
 
-def test_the_oldest_records_go_first(folder):
-    def dump(seed):
-        return Dump(("n",), Search(1, 1, 1, 1, 1, (), {}), os.urandom(500).hex() + seed)
+def dump(seed):
+    return Dump(("n",), Search(1, 1, 1, 1, 1, (), {}), os.urandom(500).hex() + seed)
 
+
+def test_the_oldest_records_go_first(folder):
     store = Store(lambda: folder, b"")
     store.write(("old",), dump("old"))
     record, = folder.iterdir()
     os.utime(record, (1, 1))
     store = Store(lambda: folder, b"", capacity=record.stat().st_size * 5 // 2)
-    with store.turn(("building",), 1):
-        lock, = folder.glob("*.lock")
-        os.utime(lock, (0, 0))
-        for name in ("new", "newer"):
-            store.write((name,), dump(name))
-        assert lock.exists()
+    for name in ("new", "newer"):
+        store.write((name,), dump(name))
     assert store.read(("old",)) is None
     assert store.read(("new",)).text.endswith("new") and store.read(("newer",)).text.endswith("newer")
 
 
+def test_a_lock_outlives_every_record(folder):
+    pytest.importorskip("fcntl")
+    store = Store(lambda: folder, b"", capacity=0)
+    with store.turn(("key",), 1):
+        lock, = folder.iterdir()
+        os.utime(lock, (0, 0))
+        store.write(("key",), dump("key"))
+        assert list(folder.iterdir()) == [lock]
+
+
 def test_a_file_system_without_locks_lets_every_process_build(folder, monkeypatch):
+    pytest.importorskip("fcntl")
+
     def refuse(*args):
         raise OSError(errno.ENOLCK, "No locks available")
 

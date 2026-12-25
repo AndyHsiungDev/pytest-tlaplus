@@ -42,6 +42,13 @@ def at_every_moment(look, change):
         yield found
 
 
+def write(place, files):
+    for name, content in files.items():
+        (place / name).write_bytes(content)
+        (place / name).chmod(0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="An open file keeps its folder in place")
 @pytest.mark.parametrize("way", ["exchanged", "rewritten"])
 @pytest.mark.parametrize("home", ["tools", "model"])
 @pytest.mark.parametrize(("one", "other"), [
@@ -56,24 +63,27 @@ def at_every_moment(look, change):
 def test_a_look_finds_the_inputs_of_one_moment(tmp_path, monkeypatch, one, other, home, way):
     monkeypatch.setattr(_tools, "_RELEASE", sha256(RELEASED).hexdigest())
     here, there, spare = (tmp_path / name for name in ("here", "there", "spare"))
-    states = []
-    for place, files in ((here, one), (there, other)):
-        files = {"tla2tools.jar": RELEASED, "bin/java": b"", **files}
-        files = {name if "/" in name else f"{home}/{name}": content for name, content in files.items()}
+    clean = {"tla2tools.jar": RELEASED, "bin/java": b""}
+    clean, *states = (
+        {name if "/" in name else f"{home}/{name}": content for name, content in files.items()}
+        for files in (clean, clean | one, clean | other)
+    )
+    differing = {name for name, _ in states[0].items() ^ states[1].items()}
+    for place in (here, there):
         for folder in ("model", "tools", "early", "bin"):
             (place / folder).mkdir(parents=True)
-        for name, content in files.items():
-            (place / name).write_bytes(content)
-            (place / name).chmod(0o755)
         gate(place / "model")
-        states.append(files)
-    differing = {name for name, _ in states[0].items() ^ states[1].items()}
+        write(place, clean)
     contract, clock = gate(here / "model"), count()
     monkeypatch.setenv("TLA2TOOLS_JAR", str(here / home / "tla2tools.jar"))
     monkeypatch.setenv("PATH", os.pathsep.join(str(here / folder) for folder in ("early", "bin")))
 
     def look():
         return key(contract)
+
+    assert look() is not None
+    write(here, states[0])
+    write(there, states[1])
 
     def change():
         """Another process turns one state into the other."""
@@ -120,7 +130,6 @@ def test_an_upgrade_during_a_look_does_not_mix_two_installations(tmp_path, monke
     for folder in (old, new):
         folder.mkdir()
         (folder / "tla2tools.jar").write_bytes(RELEASED)
-        (folder / "CommunityModules.jar").touch()
     monkeypatch.setenv("TLA2TOOLS_JAR", str(link / "tla2tools.jar"))
 
     def install(folder):
@@ -133,6 +142,9 @@ def test_an_upgrade_during_a_look_does_not_mix_two_installations(tmp_path, monke
         (old / "CommunityModules.jar").unlink()
 
     install(old)
+    assert key(contract) is not None
+    for folder in (old, new):
+        (folder / "CommunityModules.jar").touch()
     for found in at_every_moment(lambda: key(contract), upgrade):
         assert found is None
         install(old)
@@ -190,6 +202,7 @@ def test_files_that_come_and_go_next_to_a_model_do_not_rule_out_reuse(tmp_path, 
     assert key(contract) is not None
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Only POSIX has named pipes")
 def test_a_pipe_does_not_hold_up_a_look(tmp_path):
     pipe = tmp_path / "Gate.tla"
     os.mkfifo(pipe)
