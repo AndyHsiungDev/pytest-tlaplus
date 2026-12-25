@@ -15,7 +15,7 @@ from pytest_tlaplus._graph import Dump
 from pytest_tlaplus._reuse import GraphCache, caching
 from pytest_tlaplus._store import Store
 from pytest_tlaplus._tlc import Search
-from tests.gate import gate, visits
+from tests.gate import gate, own_jar, visits
 from tests.test_diagnostics import GATE
 
 pytest_plugins = ["pytester"]
@@ -126,28 +126,48 @@ def test_a_record_under_another_name_is_not_used(tmp_path, folder):
         check(narrow, Store(lambda: folder, b""), 0, 1, 2)
 
 
+class Waiting(Store):
+    """Finds the records of `folder` only after a wait, during which `event` happens."""
+
+    def __init__(self, folder, event):
+        super().__init__(lambda: folder, b"")
+        self.event = event
+
+    def read(self, key):
+        return super().read(key) if self.event is None else None
+
+    @contextmanager
+    def turn(self, key, timeout):
+        event, self.event = self.event, None
+        if event:
+            event()
+        yield event is not None
+
+
+def test_a_process_that_waited_reads_the_graph_of_the_builder(tmp_path, folder, tlc_runs):
+    contract = gate(tmp_path)
+    check(contract, Store(lambda: folder, b""), 0, 1)
+    check(contract, Waiting(folder, lambda: None), 0, 1)
+    assert len(tlc_runs) == 1
+
+
 def test_an_import_that_changes_while_a_process_waits_is_checked_as_it_is_now(tmp_path, folder, tlc_runs):
     imported = gate(tmp_path)
     module = tmp_path / "Public.tla"
     module.write_text("---- MODULE Public ----\nEXTENDS Gate\n====\n")
     contract = Contract(module, ("visits",), config=imported.config)
     check(contract, Store(lambda: folder, b""), 0, 1, 2)
-
-    class Waiting(Store):
-        ready = False
-
-        def read(self, key):
-            return super().read(key) if self.ready else None
-
-        @contextmanager
-        def turn(self, key, timeout):
-            source = imported.module.read_text()
-            imported.module.write_text(source.replace("visits < MaxVisits", "visits < 1"))
-            self.ready = True
-            yield True
-
+    tightened = imported.module.read_text().replace("visits < MaxVisits", "visits < 1")
     with pytest.raises(TraceMismatch):
-        check(contract, Waiting(lambda: folder, b""), 0, 1, 2)
+        check(contract, Waiting(folder, lambda: imported.module.write_text(tightened)), 0, 1, 2)
+    assert len(tlc_runs) == 2
+
+
+def test_tools_that_change_while_a_process_waits_are_the_ones_that_run(tmp_path, folder, tlc_runs, monkeypatch):
+    jar = own_jar(monkeypatch, tmp_path / "tools")
+    contract = gate(tmp_path)
+    check(contract, Store(lambda: folder, b""), 0, 1)
+    check(contract, Waiting(folder, jar.with_name("CommunityModules.jar").touch), 0, 1)
     assert len(tlc_runs) == 2
 
 
@@ -167,7 +187,7 @@ def test_a_graph_that_can_differ_between_runs_is_not_kept(tmp_path, folder, tlc_
 def test_other_plugin_code_reads_nothing(tmp_path, folder, tlc_runs, monkeypatch):
     contract = gate(tmp_path)
     check(contract, Store(lambda: folder, b""), 0, 1)
-    monkeypatch.setattr(_store, "_plugin", lambda: "another version")
+    monkeypatch.setattr(_store, "_PLUGIN", "another version")
     check(contract, Store(lambda: folder, b""), 0, 1)
     assert len(tlc_runs) == 2
 

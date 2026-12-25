@@ -7,7 +7,6 @@ import time
 import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from functools import cache
 from hashlib import sha256
 from pathlib import Path
 from tempfile import mkstemp
@@ -24,15 +23,9 @@ except ImportError:
 
 _SUMMARY = ("initial", "generated_initial", "depth", "generated", "distinct", "dependencies")
 _SEAL = sha256().digest_size
-
-
-@cache
-def _plugin() -> str:
-    """Identifies the code that runs TLC and reads its dumps."""
-    digest = sha256()
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+# Identifies the code that runs TLC and reads its dumps. An upgrade can replace the files
+# while tests run, so this reads them when the code itself is loaded.
+_PLUGIN = sha256(b"".join(path.read_bytes() for path in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
 
 
 class Store:
@@ -53,7 +46,7 @@ class Store:
 
     def _path(self, key: tuple) -> Path:
         # A digest, because the key holds environment variables that can contain secrets.
-        return self._directory() / sha256(f"{_plugin()} {key}".encode()).hexdigest()
+        return self._directory() / sha256(f"{_PLUGIN} {key}".encode()).hexdigest()
 
     def _seal(self, body: bytes) -> bytes:
         return hmac.digest(self._run, b"TLC dump" + body, "sha256")

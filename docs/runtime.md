@@ -41,11 +41,12 @@ already built for the same inputs:
 
 Every check reads the model files again, so an edit takes effect in the next
 test. To build such a graph, SANY and TLC read a copy of the model's `.tla`
-files, so the graph comes from exactly the text that identifies it. Like a
-build in place, the check then gives a `ToolError` instead of a verdict if a
-module that TLC read changed during the run, or if a module appeared that TLC
-would have read instead. Failed builds are never kept, and tests cannot change
-a graph that they share. The [benchmarks](benchmarks.md) show what reuse saves.
+files and run from a copy of `tla2tools.jar`, so the graph comes from exactly
+the inputs that identify it. Like a build in place, the check then gives a
+`ToolError` instead of a verdict if a module that TLC read changed during the
+run, or if a module appeared that TLC would have read instead. Failed builds are
+never kept, and tests cannot change a graph that they share. The
+[benchmarks](benchmarks.md) show what reuse saves.
 
 ### Where graphs are kept
 
@@ -85,8 +86,10 @@ tests also run TLC each time when:
 - there is a `CommunityModules.jar` next to `tla2tools.jar`, because TLC loads such
   overrides from it. Keep `tla2tools.jar` in a directory of its own to reuse graphs
 - `tla2tools.jar` is not exactly the released file of TLA+ tools 1.7.4
-- a `.tla` file in the model directory is a link or has its extension in capitals, or
-  the directory's path holds the path separator or a character outside ASCII
+- the model directory holds a link or a folder that is named like a module, or a module
+  with its extension in capitals
+- the path of the model directory or of the temporary directory holds the path separator
+  or a character outside ASCII
 - `PATH` has a relative entry, or a JVM option variable holds anything but heap,
   stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
   an agent or a flags file

@@ -5,7 +5,7 @@ import re
 import threading
 from collections import OrderedDict
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
@@ -78,9 +78,9 @@ def caching(cache: GraphCache | None) -> Iterator[None]:
 
 
 # A model that reads the clock, randomness or TLC registers can explore differently on
-# every run, so each check keeps its own TLC run.
-_RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
-                      rb"|TLCGet|TLCSet|JavaTime)\b")
+# every run, so each check keeps its own TLC run. TLA+ needs no space before a name, as in
+# `\leqJavaTime`, so a name counts wherever it occurs.
+_RUNTIME = re.compile(rb"RandomElement|RandomSubset|RandomSetOfSubsets|TLCGet|TLCSet|JavaTime")
 # The standard modules that hold no other operator of that kind. TLC tells which modules it
 # took from its jar. One that is not listed here can differ on every run, as Randomization does.
 _STANDARD = {"Bags", "FiniteSets", "Integers", "Naturals", "RealTime", "Reals", "Sequences", "TLC"}
@@ -93,13 +93,12 @@ def _digest(text: bytes) -> str | None:
     return None if _RUNTIME.search(text) else sha256(text).hexdigest()
 
 
-@lru_cache
-def _plain(library: Path) -> bool:
+def _plain(folder: Path) -> bool:
     """
-    Whether Java reaches a copy of the directory the same way as the original. It splits
-    the library path at the path separator and decodes it with the locale.
+    Whether Java takes the path as it is. It splits paths at the path separator, decodes
+    them with the locale and prints them resolved.
     """
-    paths = str(library), str(library.resolve())
+    paths = str(folder), os.path.realpath(folder)
     return all(path.isascii() and os.pathsep not in path for path in paths)
 
 
@@ -108,16 +107,16 @@ def _sources(library: Path, copy: Path | None = None) -> Sources | None:
     Returns the name and digest of each module in `library`, and writes the same text to
     `copy` if given. Returns None if a file cannot be read or written, or if TLC could load
     something there that a digest cannot pin: a Java override of a module operator, which
-    can read anything at run time, a module whose name differs only in letter case, a link,
-    which TLC follows to another place, or a module that uses runtime operators.
+    can read anything at run time, a module whose name differs only in letter case, a link
+    or a folder in place of a module, or a module that uses runtime operators.
     """
     sources = []
     try:
         with os.scandir(library) as entries:
             for entry in entries:
-                if not entry.name.lower().endswith((".tla", ".class")) or not entry.is_file():
+                if not entry.name.lower().endswith((".tla", ".class")):
                     continue
-                if not entry.name.endswith(".tla") or entry.is_symlink():
+                if not entry.name.endswith(".tla") or not entry.is_file(follow_symlinks=False):
                     return None
                 with open(entry, "rb", buffering=0) as file:
                     content = file.read()
@@ -143,8 +142,10 @@ def identify(
     library = module.absolute().parent
     shape = settings.init, settings.next, settings.constants
     expressions = " ".join((*shape, *fields, *rules)).encode()
-    tools, sources = _tools.toolchain(), _sources(library)
-    if tools is None or sources is None or _digest(expressions) is None or not _plain(library):
+    # The files can change one after the other, and the tools with them. `load` lists the
+    # files once more after the tools, so all of them were in place together.
+    sources, tools = _sources(library), _tools.toolchain()
+    if sources is None or tools is None or _digest(expressions) is None or not _plain(library):
         return None
     # The requested name, not the target of a link, so SANY still checks the module name.
     return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
@@ -167,24 +168,26 @@ def load(
     key = None if cache is None else identify(module, settings, fields, rules)
     if key is None:
         return _graph.build(module, settings, fields, rules, timeout=timeout)
-    graph, store = cache.get(key), cache.store
-    if graph is None and store is not None:
-        graph = _restore(store, key)
-        if graph is None:
-            # SANY and TLC can take `timeout` seconds each.
-            with store.turn(key, 2 * timeout) as waited:
+    store = cache.store
+    graph = cache.get(key) or _restore(store, key)
+    if graph is None:
+        # SANY and TLC can take `timeout` seconds each.
+        with store.turn(key, 2 * timeout) if store else nullcontext() as waited:
+            if not waited:
                 graph = _restore(store, key)
-                if graph is None and not waited:
+                if graph is None:
                     return _build_shared(cache, key, module, settings, timeout)
-    # The files can change one after the other while this process reads them or waits.
-    if graph is None or _sources(module.absolute().parent) != key.sources:
-        return _build_shared(cache, key, module, settings, timeout)
+        if waited:
+            # Every input can have changed since.
+            return load(module, settings, fields, rules, timeout=timeout)
+    if _sources(module.absolute().parent) != key.sources:
+        return _graph.build(module, settings, fields, rules, timeout=timeout)
     cache.put(key, graph)
     return graph
 
 
-def _restore(store: Store, key: Key) -> Graph | None:
-    dump = store.read(key)
+def _restore(store: Store | None, key: Key) -> Graph | None:
+    dump = store and store.read(key)
     try:
         return dump and _graph.decode(dump, key.fields, key.rules)
     except ToolError:
@@ -196,9 +199,9 @@ def _build_shared(
     cache: GraphCache, key: Key, module: Path, settings: TraceConfig, timeout: float,
 ) -> Graph:
     """
-    Runs SANY and TLC on a copy of the module's directory, so that the graph comes from
-    exactly the copied text, and keeps the graph for later checks. The tools run in place if
-    the directory now holds something that a copy cannot reproduce.
+    Runs SANY and TLC on a copy of the module's directory and from a copy of the jar, so
+    that the graph comes from exactly what `key` names, and keeps the graph for later
+    checks. The tools run in place if the copies turn out to be anything else.
 
     Raises
         ToolError: the graph cannot be built, or TLC read a module that changed in the
@@ -207,24 +210,25 @@ def _build_shared(
     source = module.absolute().parent.resolve()
     before = _tlc._snapshot(module)
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
-        library, work = Path(directory, "model"), Path(directory, "work")
-        library.mkdir()
-        work.mkdir()
-        copied = _sources(source, library)
-        if copied is None:
+        library, tools, work = (Path(directory, name) for name in ("model", "tools", "work"))
+        for folder in (library, tools, work):
+            folder.mkdir()
+        jar = _tools.copy_released_jar(tools)
+        if _sources(source, library) != key.sources or jar is None or not _plain(library):
             return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
-        parsed = module.name, copied, key.tools
+        parsed = key.module, key.sources, key.tools
         try:
-            dump = _graph.export(library / module.name, settings, key.fields, key.rules, work,
-                                 timeout=timeout, names=cache.names.get(parsed))
+            with _tools.using(jar):
+                dump = _graph.export(library / module.name, settings, key.fields, key.rules, work,
+                                     timeout=timeout, names=cache.names.get(parsed))
         except ToolError as exc:
             raise _relocated(exc, library, source) from exc
-    _confirm(module, source, before, dump.search, copied)
+    _confirm(module, source, before, dump.search, key.sources)
     graph = _graph.decode(dump, key.fields, key.rules)
-    # The graph belongs to the text that TLC read and to the tools that ran.
+    # Another java can have run than the one that the key names.
     if _tools.toolchain() == key.tools:
         cache.names[parsed] = dump.variables
-        if copied == key.sources and dump.search.standard <= _STANDARD:
+        if dump.search.standard <= _STANDARD:
             cache.put(key, graph)
             if cache.store is not None:
                 cache.store.write(key, dump)

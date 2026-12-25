@@ -4,18 +4,19 @@ import os
 import pickle
 import shlex
 import shutil
+import tempfile
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
 from examples.test_decision_audit import approval
-from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _tlc, _tools
+from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _reuse, _tlc, _tools
 from pytest_tlaplus._recorder import Recording
 from pytest_tlaplus._reuse import GraphCache, caching, identify
 from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
-from tests.gate import gate, visits
+from tests.gate import gate, own_jar, visits
 from tests.test_diagnostics import GATE
 from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
 
@@ -247,6 +248,20 @@ def test_a_graph_comes_from_the_modules_as_they_were_when_the_build_began(tmp_pa
     assert module.read_text() == original
 
 
+def test_a_graph_comes_from_the_tools_as_they_were_when_the_build_began(tmp_path, monkeypatch, launches):
+    contract = gate(tmp_path)
+    jar = own_jar(monkeypatch, tmp_path / "tools")
+    released = jar.read_bytes()
+    with caching(GraphCache()):
+        with monkeypatch.context() as patch:
+            # Another process replaces the jar and restores it before SANY or TLC returns.
+            wrap_tlc(patch, before=lambda: jar.write_bytes(b"replaced"),
+                     after=lambda result, work: jar.write_bytes(released))
+            contract.check(visits(0, 1, 2))
+        contract.check(visits(0, 1, 2))
+    assert launches["tlc"] == 1
+
+
 def test_a_jvm_that_does_not_know_the_exit_option_still_checks(tmp_path, monkeypatch):
     contract = gate(tmp_path)
     java = tmp_path / "bin" / "java"
@@ -296,17 +311,18 @@ def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):
     ]
 
 
-def test_models_that_depend_on_the_run_launch_tlc_every_time(pytester, launches):
-    (pytester.path / "Coin.tla").write_text(
-        "---- MODULE Coin ----\nEXTENDS TLC\nFlip == RandomElement({TRUE, FALSE})\n====\n"
-    )
-    result = run(pytester, """
-@pytest.mark.tla(model())
-@pytest.mark.parametrize("values", [(0, 1), (0, 1, 2)])
-def test_visits(tla, values):
-    walk(tla, *values)
-""")
-    result.assert_outcomes(passed=2)
+@pytest.mark.parametrize("definition", [
+    "Flip == RandomElement({TRUE, FALSE})",
+    # TLA+ needs no space between an operator and a name.
+    r"Late(deadline) == deadline \leqJavaTime",
+])
+def test_models_that_depend_on_the_run_launch_tlc_every_time(tmp_path, launches, definition):
+    contract = gate(tmp_path)
+    source = contract.module.read_text()
+    contract.module.write_text(source.replace("Naturals", "Naturals, TLC").replace("====", definition + "\n===="))
+    with caching(GraphCache()):
+        for _ in range(2):
+            contract.check(visits(0, 1))
     assert launches["tlc"] == 2
 
 
@@ -486,32 +502,133 @@ def test_a_module_linked_from_elsewhere_is_refused_as_before(tmp_path):
             contract.check([PENDING, APPROVED])
 
 
+def reusable(contract):
+    return identify(contract.module, contract._settings, contract.fields, ()) is not None
+
+
+def relink(link, target):
+    link.unlink(missing_ok=True)
+    link.symlink_to(target)
+
+
 @pytest.mark.parametrize("name", [f"colon{os.pathsep}path", "études"])
 def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, name):
-    folder = tmp_path / name
+    plain, special, link = tmp_path / "plain", tmp_path / name, tmp_path / "model"
+    for folder in (plain, special):
+        folder.mkdir()
+        gate(folder)
+    contract = Contract(link / "Gate.tla", ("visits",), config=plain / "Gate.cfg")
+    for target in (plain, special, plain):
+        relink(link, target)
+        assert reusable(contract) is (target == plain)
+
+
+def test_a_temporary_directory_that_java_would_misread_does_not_break_a_check(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    folder = tmp_path / f"colon{os.pathsep}path"
     folder.mkdir()
-    contract = gate(folder)
-    assert identify(contract.module, contract._settings, ("visits",), ()) is None
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    with caching(GraphCache()):
+        contract.check(visits(0, 1))
+        with pytest.raises(TraceMismatch):
+            contract.check(visits(0, 2))
 
 
 def test_only_the_released_jar_on_its_own_allows_reuse(tmp_path, monkeypatch):
     contract = gate(tmp_path)
-    jar = Path(shutil.copy(os.environ["TLA2TOOLS_JAR"], tmp_path))
-    monkeypatch.setenv("TLA2TOOLS_JAR", str(jar))
-
-    def reusable():
-        return identify(contract.module, contract._settings, ("visits",), ()) is not None
-
-    assert reusable()
+    jar = own_jar(monkeypatch, tmp_path / "tools")
+    assert reusable(contract)
     # The manifest of the jar adds this sibling to the class path.
-    companion = tmp_path / "CommunityModules.jar"
+    companion = jar.with_name("CommunityModules.jar")
     companion.touch()
-    assert not reusable()
+    assert not reusable(contract)
     companion.unlink()
-    assert reusable()
+    assert reusable(contract)
     with jar.open("ab") as file:
         file.write(b"more")
-    assert not reusable()
+    assert not reusable(contract)
+
+
+@pytest.mark.parametrize("linked", ["folder", "file"])
+def test_a_jar_that_is_relinked_is_looked_at_again(tmp_path, monkeypatch, linked):
+    contract = gate(tmp_path)
+    jar = own_jar(monkeypatch, tmp_path / "alone")
+    accompanied, link = tmp_path / "accompanied", tmp_path / "link"
+    accompanied.mkdir()
+    # Both paths lead to the same file, so only the place tells them apart.
+    os.link(jar, accompanied / jar.name)
+    (accompanied / "CommunityModules.jar").touch()
+    monkeypatch.setenv("TLA2TOOLS_JAR", str(link / jar.name if linked == "folder" else link))
+    for folder in (jar.parent, accompanied, jar.parent):
+        relink(link, folder if linked == "folder" else folder / jar.name)
+        assert reusable(contract) is (folder == jar.parent)
+
+
+def test_only_the_released_jar_is_copied(tmp_path, monkeypatch):
+    jar = own_jar(monkeypatch, tmp_path / "tools")
+    folder = tmp_path / "copy"
+    folder.mkdir()
+    assert Path(_tools.copy_released_jar(folder)).read_bytes() == jar.read_bytes()
+    with jar.open("ab") as file:
+        file.write(b"more")
+    assert _tools.copy_released_jar(folder) is None
+    jar.unlink()
+    assert _tools.copy_released_jar(folder) is None
+
+
+def test_a_graph_is_not_kept_if_java_changes_during_the_build(tmp_path, monkeypatch, launches):
+    contract = gate(tmp_path)
+    with caching(GraphCache()):
+        with monkeypatch.context() as patch:
+            # The first launch is SANY, so TLC runs in the changed environment.
+            wrap_tlc(patch, before=lambda: monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xmx512m"))
+            contract.check(visits(0, 1))
+        monkeypatch.delenv("JAVA_TOOL_OPTIONS")
+        contract.check(visits(0, 1))
+    assert launches["tlc"] == 2
+
+
+def test_a_folder_named_like_a_standard_module_breaks_a_check_as_before(tmp_path):
+    contract = gate(tmp_path)
+    with caching(GraphCache()):
+        contract.check(visits(0, 1))
+        (tmp_path / "Naturals.tla").mkdir()
+        with pytest.raises(ToolError):
+            contract.check(visits(0, 1))
+
+
+@pytest.mark.parametrize("moment", ["before the files are listed", "after the tools are identified"])
+@pytest.mark.parametrize("known", [True, False])
+def test_files_and_tools_that_change_together_are_not_mixed(tmp_path, monkeypatch, moment, known):
+    contract = gate(tmp_path)
+    jar = own_jar(monkeypatch, tmp_path / "tools")
+    companion = jar.with_name("CommunityModules.jar")
+    original = contract.module.read_text()
+    launched, java, list_sources, toolchain = [], _tools.java, _reuse._sources, _tools.toolchain
+
+    def change():
+        # Another process installs another model and the community modules.
+        contract.module.write_text(original.replace("visits < MaxVisits", "visits < 2"))
+        companion.touch()
+
+    def record(*arguments, **options):
+        launched.append(Path(arguments[arguments.index("-cp") + 1]).with_name(companion.name).exists())
+        return java(*arguments, **options)
+
+    monkeypatch.setattr(_tools, "java", record)
+    with caching(GraphCache()):
+        if known:
+            contract.check(visits(0, 1))
+        with monkeypatch.context() as patch:
+            if moment == "before the files are listed":
+                patch.setattr(_reuse, "_sources", lambda *args: change() or list_sources(*args))
+            else:
+                patch.setattr(_tools, "toolchain", lambda: (toolchain(), change())[0])
+            launched.clear()
+            with pytest.raises(TraceMismatch):
+                contract.check(visits(0, 1, 2, 3))
+    # No launch saw the new model without the modules that came with it.
+    assert launched and all(launched)
 
 
 @pytest.mark.parametrize(("options", "stated"), [

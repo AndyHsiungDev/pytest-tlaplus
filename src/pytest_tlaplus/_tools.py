@@ -7,6 +7,7 @@ import stat
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -16,6 +17,10 @@ from . import timing
 
 _VERSION = "Version 2.19 of 08 August 2024"
 _JAR = "Set TLA2TOOLS_JAR to the path of tla2tools.jar from TLA+ tools 1.7.4"
+# The digest of that file. Another build can print the same version.
+_RELEASE = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+# The jar that takes the place of the configured one in this context.
+_replacement = ContextVar[str | None]("jar_replacement", default=None)
 
 
 class ToolError(RuntimeError):
@@ -47,12 +52,14 @@ def _whole(path: str, name: str) -> str:
 
 def jar() -> str:
     """
-    Resolves the jar named by TLA2TOOLS_JAR.
+    Resolves the jar that a launch would use, which TLA2TOOLS_JAR names outside `using`.
 
     Raises
         MissingTool: the variable is unset or names no file.
         ToolError: the path is not a regular file, cannot be read or holds a path separator.
     """
+    if replacement := _replacement.get():
+        return replacement
     configured = os.environ.get("TLA2TOOLS_JAR")
     if not configured:
         raise MissingTool(_JAR)
@@ -66,6 +73,30 @@ def jar() -> str:
     except OSError as exc:
         raise ToolError(f"Cannot access TLA2TOOLS_JAR: {exc}") from exc
     return _whole(resolved, "tla2tools.jar")
+
+
+def copy_released_jar(folder: Path) -> str | None:
+    """
+    Copies the configured jar to the empty `folder`, where no change to the original and no
+    file next to it can reach a launch. Returns None if it is not the released jar.
+    """
+    copy = folder / "tla2tools.jar"
+    try:
+        content = Path(jar()).read_bytes()
+        copy.write_bytes(content)
+    except (OSError, ToolError):
+        return None
+    return str(copy) if sha256(content).hexdigest() == _RELEASE else None
+
+
+@contextmanager
+def using(path: str) -> Iterator[None]:
+    """Launches the tools of this context from the jar at `path`."""
+    token = _replacement.set(path)
+    try:
+        yield
+    finally:
+        _replacement.reset(token)
 
 
 @contextmanager
@@ -258,21 +289,10 @@ def _revision(path: str) -> tuple[int, ...]:
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
-# The digest of tla2tools.jar 1.7.4 as released. Another build can print the same version.
-_RELEASE = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
-
-
 @lru_cache
-def _companion(jar: str, revision: tuple[int, ...]) -> str | None:
-    """
-    Returns the only other file that the released jar loads code from, whether it exists or
-    not. Returns None for any other jar. The revision makes the cache notice a new file.
-    """
-    path = Path(jar).resolve()
-    if os.pathsep in str(path) or sha256(path.read_bytes()).hexdigest() != _RELEASE:
-        return None
-    # The manifest of the jar adds this sibling to the class path.
-    return str(path.with_name("CommunityModules.jar"))
+def _released(jar: str, revision: tuple[int, ...]) -> bool:
+    """The revision makes the cache notice a new file at the same path."""
+    return sha256(Path(jar).read_bytes()).hexdigest() == _RELEASE
 
 
 def toolchain() -> tuple | None:
@@ -285,14 +305,16 @@ def toolchain() -> tuple | None:
     """
     folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
     options = " ".join(os.environ.get(name, "") for name in _JVM_OPTIONS).split()
-    configured, java = os.environ.get("TLA2TOOLS_JAR"), shutil.which("java")
-    if (not configured or java is None or not all(map(os.path.isabs, folders))
+    java = shutil.which("java")
+    if (java is None or not all(map(os.path.isabs, folders))
             or not all(map(_STATED_OPTION.fullmatch, options))):
         return None
     try:
-        companion = _companion(configured, _revision(configured))
-        if companion is None or os.path.exists(companion):
+        path = jar()
+        # The manifest of the jar adds this sibling to the class path.
+        companion = os.path.join(os.path.dirname(path), "CommunityModules.jar")
+        if os.path.exists(companion) or not _released(path, _revision(path)):
             return None
         return _revision(java), tuple(map(os.environ.get, _SETTINGS))
-    except OSError:
+    except (OSError, ToolError):
         return None

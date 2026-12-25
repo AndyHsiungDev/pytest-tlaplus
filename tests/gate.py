@@ -1,3 +1,5 @@
+import os
+import shutil
 from pathlib import Path
 
 from pytest_tlaplus import Contract
@@ -19,6 +21,14 @@ FewVisits == visits < 3
     config = module.with_suffix(".cfg")
     config.write_text("INIT Init\nNEXT Next\nCONSTANT MaxVisits = 3\n")
     return Contract(module, ("visits",), config=config, **options)
+
+
+def own_jar(monkeypatch, folder: Path) -> Path:
+    """Configures a copy of the jar in the new `folder`, so that a test can change what is there."""
+    folder.mkdir()
+    jar = Path(shutil.copy(os.environ["TLA2TOOLS_JAR"], folder))
+    monkeypatch.setenv("TLA2TOOLS_JAR", str(jar))
+    return jar
 
 
 def visits(*values: int) -> list[dict[str, int]]:
