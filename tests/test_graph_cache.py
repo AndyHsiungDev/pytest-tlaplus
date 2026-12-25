@@ -403,6 +403,15 @@ def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeyp
         Contract(module, ("status", "decided")).check([PENDING, APPROVED])
 
 
+def test_a_module_that_vanishes_before_the_build_is_a_tool_error(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    toolchain = _tools.toolchain
+    # The module is gone once the inputs are listed, right after it was found.
+    monkeypatch.setattr(_tools, "toolchain", lambda: contract.module.unlink(missing_ok=True) or toolchain())
+    with caching(GraphCache()), pytest.raises(ToolError):
+        contract.check([{"visits": 0}, {"visits": 1}])
+
+
 def test_a_linked_module_is_checked_under_its_own_name(tmp_path):
     contract = gate(tmp_path)
     alias = tmp_path / "Alias.tla"

@@ -148,12 +148,11 @@ def actions(result: Match, required: frozenset[str]) -> dict:
         healthy = permitted(result.graph, required)
     except ToolError as exc:
         return dict(status="unresolved", reason=str(exc))
-    reachable = {name for group in healthy.edges.values() for name, _ in group}
     possible, observed = set(), set()
     if result.kind == "control" and not result.violates and not result.rejection:
         possible = {name for gap in result.paths.edges for _, name, _ in gap}
         observed = {name for name in possible if avoiding(result, action=name) is None}
-    return dict(status="resolved", hidden_names=_hidden_names(result), reachable=sorted(reachable),
+    return dict(status="resolved", hidden_names=_hidden_names(result), reachable=sorted(healthy.actions),
                 observed=sorted(observed), possible=sorted(possible - observed))
 
 

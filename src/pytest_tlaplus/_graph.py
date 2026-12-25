@@ -67,6 +67,10 @@ class Graph:
     def actions(self) -> frozenset[str]:
         return frozenset(action for edges in self.edges.values() for action, _ in edges)
 
+    @cached_property
+    def _permitted(self) -> dict[frozenset[str], "Graph"]:
+        return {}
+
     def __reduce__(self):
         # Read-only mappings cannot be pickled, and exceptions carry graphs.
         return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies))
@@ -361,6 +365,13 @@ def permitted(graph: Graph, required: frozenset[str]) -> Graph:
     Raises
         ToolError: every initial state breaks a required rule.
     """
+    # Every test of a report asks for it, and a large graph takes milliseconds to walk.
+    if required not in graph._permitted:
+        graph._permitted[required] = _permit(graph, required)
+    return graph._permitted[required]
+
+
+def _permit(graph: Graph, required: frozenset[str]) -> Graph:
     excluded = {k for k, node in graph.nodes.items() if node.failed & required}
     if not excluded:
         return graph

@@ -97,7 +97,8 @@ def _plain(library: Path) -> bool:
     Whether Java reaches a copy of the directory the same way as the original. It splits
     the library path at the path separator and decodes it with the locale.
     """
-    return all(path.isascii() and os.pathsep not in path for path in (str(library), str(library.resolve())))
+    paths = str(library), str(library.resolve())
+    return all(path.isascii() and os.pathsep not in path for path in paths)
 
 
 def _sources(library: Path, copy: Path | None = None) -> Sources | None:
@@ -141,15 +142,18 @@ def identify(
     """
     library = module.absolute().parent
     shape = settings.init, settings.next, settings.constants
+    expressions = " ".join((*shape, *fields, *rules)).encode()
     tools = _tools.toolchain()
-    if tools is None or not _plain(library) or not _digest(" ".join((*shape, *fields, *rules)).encode()):
+    if tools is None or _digest(expressions) is None or not _plain(library):
         return None
     try:
         sources = _sources(library)
     except OSError:
         return None
+    if not sources:
+        return None
     # The requested name, not the target of a link, so SANY still checks the module name.
-    return sources and Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
+    return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
 
 
 def load(
@@ -181,7 +185,7 @@ def load(
             graph = _restore(store, key)
             if graph is None and not waited:
                 return _build_shared(cache, key, module, settings, timeout)
-    # The files can change while this process waits.
+    # The files can change while this process waits or reads.
     if graph is None or identify(module, settings, fields, rules) != key:
         return _build_shared(cache, key, module, settings, timeout)
     cache.put(key, graph)
@@ -193,6 +197,7 @@ def _restore(store: Store, key: Key) -> Graph | None:
     try:
         return dump and _graph.decode(dump, key.fields, key.rules)
     except ToolError:
+        # A damaged record. The build that follows replaces it.
         return None
 
 
