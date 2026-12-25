@@ -50,6 +50,13 @@ def run(pytester, source):
     return pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider")
 
 
+def failures(result):
+    # Read the reports, since how much of a message the terminal summary repeats depends
+    # on the environment.
+    return {report.nodeid.rpartition("::")[2]: report.longreprtext
+            for report in result.reprec.getreports("pytest_runtest_logreport") if report.failed}
+
+
 def test_a_session_builds_each_graph_once(pytester, launches):
     result = run(pytester, """
 with_ban = Contract(GATE_TLA, ("visits", "banned"), config=Path("Gate.cfg"))
@@ -106,9 +113,11 @@ def test_6_restored(tla):
     walk(tla, 0, 1, 2)
 """)
     result.assert_outcomes(passed=3, failed=3)
-    output = result.stdout.str()
-    assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in output
-    assert output.count("ToolError: Gate.tla\n***Parse Error***") == 2
+    failed = failures(result)
+    assert failed.keys() == {"test_3_tightened", "test_4_broken", "test_5_still_broken"}
+    assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in failed["test_3_tightened"]
+    for name in ("test_4_broken", "test_5_still_broken"):
+        assert "ToolError: Gate.tla\n***Parse Error***" in failed[name]
     # The unchanged and restored models reuse the first graph. A broken model is parsed
     # again every time.
     assert launches == {"tlc": 2, "export_declarations": 4}
@@ -138,7 +147,9 @@ def test_4_override_again(tla):
     walk(tla, 0, 1)
 """)
     result.assert_outcomes(passed=3, failed=1)
-    assert "test_2_options - Failed: ToolError" in result.stdout.str()
+    failed = failures(result)
+    assert failed.keys() == {"test_2_options"}
+    assert "ToolError" in failed["test_2_options"]
     # Java overrides can read anything at run time, so no check reuses a graph beside them.
     assert launches == {"tlc": 3, "export_declarations": 4}
 
