@@ -470,3 +470,14 @@ def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monk
     _tools._supported.clear()
     contract.check([{"visits": 0}, {"visits": 1}])
     assert not (tmp_path / "gc.log").exists()
+
+
+def test_a_full_cache_drops_the_least_recently_used_graph():
+    cache = GraphCache(capacity=2)
+    first, second, third = object(), object(), object()
+    cache.put(("first",), first)
+    cache.put(("second",), second)
+    assert cache.get(("first",)) is first
+    cache.put(("third",), third)
+    assert cache.get(("second",)) is None
+    assert cache.get(("first",)) is first and cache.get(("third",)) is third
