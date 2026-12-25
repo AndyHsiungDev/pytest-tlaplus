@@ -5,42 +5,45 @@ import pytest
 from pytest_tlaplus import Contract, ToolError, TraceMismatch
 from pytest_tlaplus._graph import Graph, Node
 from pytest_tlaplus._matching import avoiding, match, rejection_text
-from pytest_tlaplus._projection import Projection
+from pytest_tlaplus._projection import Projection, literal
 from tests.gate import gate, visits
 
 
 def state(value, hidden=0, *failed):
-    return Node({"x": value, "hidden": hidden}, {"x": value}, frozenset(failed))
+    key = (literal(value),)
+    text = hidden["tla"] if isinstance(hidden, dict) else literal(hidden)
+    return Node(("hidden", "x"), (text, *key), ("x",), key, frozenset(failed))
 
 
 def check(nodes, edges, *values, initial=("s",), required=(), allowed=()):
     graph = Graph(nodes, frozenset(initial), edges, {})
-    return match(graph, Projection(["x"]), [{"x": x} for x in values], frozenset(required), allowed)
+    projection, rows = Projection(["x"]), [{"x": x} for x in values]
+    return match(graph, projection.fields, rows, projection.trace(rows), frozenset(required), allowed)
 
 
 def test_cycles_do_not_expand_histories():
-    result = check({"s": state(0)}, {"s": (("Wait", "s"), ("Idle", "s"))}, *([0] * 101))
-    assert result.path_count == 2**100 and len(result.layers) == 101
-    assert result.witness == (("s",) * 101, ("Idle",) * 100)
+    paths = check({"s": state(0)}, {"s": (("Wait", "s"), ("Idle", "s"))}, *([0] * 101)).paths
+    assert paths.count == 2**100 and len(paths.layers) == 101
+    assert paths.witness == (("s",) * 101, ("Idle",) * 100)
 
 
 def test_only_whole_histories_survive():
     nodes = {"s": state(0), "a": state(1, 1), "z": state(1, 0)}
     edges = {"s": (("Choose", "a"), ("Choose", "z")), "a": (("Undo", "s"),)}
-    short = check(nodes, edges, 0, 1)
-    assert short.path_count == 2
+    short = check(nodes, edges, 0, 1).paths
+    assert short.count == 2
     assert short.witness[0] == ("s", "z")  # Sorted by content, independent of state ids.
-    full = check(nodes, edges, 0, 1, 0)
-    assert full.path_count == 1
+    full = check(nodes, edges, 0, 1, 0).paths
+    assert full.count == 1
     assert full.layers[1] == {"a"}
-    assert full.edges[0] == (("s", "Choose", "a"),)
+    assert full.edges[0] == [("s", "Choose", "a")]
 
 
 def test_joint_exclusion():
     nodes = {"s": state(0), "a": state(1, 1, "A"), "b": state(1, 2, "B")}
     edges = {"s": (("Go", "a"), ("Go", "b"))}
     result = check(nodes, edges, 0, 1, required=("A", "B"))
-    assert result.path_count == 0 and result.witness is None
+    assert result.paths is None
     details = result.rejection
     assert details["reason"] == "invariant" and details["universal_rules"] == []
     assert details["candidate_count"] == 2
@@ -84,7 +87,7 @@ def test_typed_matching():
         ZERO = 0
 
     nodes, edges = {"s": state(0)}, {"s": (("Idle", "s"),)}
-    assert check(nodes, edges, 0, Count.ZERO).path_count == 1
+    assert check(nodes, edges, 0, Count.ZERO).paths.count == 1
     with pytest.raises(ToolError, match="equality of integer"):
         check(nodes, edges, 0, False)
 
@@ -94,10 +97,10 @@ def test_avoiding_tracks_violations_before_merges_and_shifted_actions():
              "d": state(1, 1, "Safe"), "end": state(2)}
     edges = {"a": (("Open", "c"),), "b": (("Wait", "d"),),
              "c": (("Wait", "end"),), "d": (("Open", "end"),)}
-    paths = check(nodes, edges, 0, 1, 2, initial=("a", "b"))
-    assert paths.path_count == 2
-    assert avoiding(paths, rule="Safe") is None
-    assert avoiding(paths, action="Open") is None
+    result = check(nodes, edges, 0, 1, 2, initial=("a", "b"))
+    assert result.paths.count == 2
+    assert avoiding(result, rule="Safe") is None
+    assert avoiding(result, action="Open") is None
     edges["b"] += (("Wait", "c"),)
     repaired = check(nodes, edges, 0, 1, 2, initial=("a", "b"))
     assert avoiding(repaired, rule="Safe") == ("b", "c", "end")
@@ -108,8 +111,8 @@ def test_gate_prunes_dead_prefixes(tmp_path):
     model = gate(tmp_path)
     short = model._verify(visits(0, 1))
     long = model._verify(visits(0, 1, 0))
-    assert (short.path_count, long.path_count) == (2, 1)
-    assert {long.graph.nodes[k].values["banned"] for k in long.layers[1]} == {True}
+    assert (short.paths.count, long.paths.count) == (2, 1)
+    assert {long.graph.nodes[k].values["banned"] for k in long.paths.layers[1]} == {True}
 
 
 def test_transition_rejection(tmp_path):

@@ -159,7 +159,7 @@ def explore(contract: Contract, *, steps: int, limit: int = 10000, root: Path | 
     with model_profile(contract, root or Path.cwd()) as profile:
         graph = permitted(contract._graph(), frozenset(contract.invariants))
         profile["dependencies"] = dict(graph.dependencies)
-    states = {key: {**node.copy_values(), **node.row} for key, node in graph.nodes.items()}
+    states = {key: {**node.values, **node.row} for key, node in graph.nodes.items()}
     pending = [((key,), ()) for key in sorted(graph.initial)]
     paths = []
     while pending and len(paths) < limit:

@@ -1,5 +1,6 @@
 """TLC runs that end without a usable verdict, and models that fail on their own."""
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -10,6 +11,7 @@ from examples.test_decision_audit import approval
 from pytest_tlaplus import Contract, ToolError
 from pytest_tlaplus.coverage import explore
 from pytest_tlaplus.mutations import audit_mutations
+from tests.gate import raised
 from tests.test_coverage import CALLBACK, DELIVERY
 from tests.test_models import project, run
 from tests.test_mutations import run as approve
@@ -130,6 +132,17 @@ def test_an_import_that_moves_during_the_run_earns_no_verdict(tmp_path, monkeypa
         wrap_tlc(monkeypatch, after=lambda result, work: move())
     with pytest.raises(ToolError, match=message):
         Contract(module, ("status", "decided")).check([PENDING, APPROVED])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Only POSIX has named pipes")
+def test_an_import_that_becomes_a_pipe_does_not_hold_up_a_check(tmp_path, monkeypatch):
+    module, imported = tmp_path / "Public.tla", tmp_path / "Approval.tla"
+    module.write_text("---- MODULE Public ----\nEXTENDS Approval\n====\n")
+    imported.write_text(approval.module.read_text())
+    contract = Contract(module, ("status", "decided"))
+    wrap_tlc(monkeypatch, after=lambda result, work: (imported.unlink(), os.mkfifo(imported)))
+    error = raised(lambda: contract.check([PENDING, APPROVED]), timeout=30)
+    assert isinstance(error, ToolError) and "Cannot read imported module" in str(error)
 
 
 INITIAL = r"^(Finished computing initial states: )[^\n]+"

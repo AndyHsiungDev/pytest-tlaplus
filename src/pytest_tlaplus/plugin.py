@@ -1,10 +1,12 @@
 import json
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from . import _attempt, _diagnostics, _distributed, _generated, _graph, _models, _obligations, _session
+from . import _attempt, _diagnostics, _distributed, _generated, _models, _obligations, _reuse, _session
 from ._recorder import Recorder
+from ._store import Store
 from ._tlc import PropertyViolation, standalone
 from ._tools import MissingTool, ToolError
 from ._verification import Verification
@@ -14,7 +16,7 @@ from .impact import assess
 _run = pytest.StashKey[_session.Run]()
 _verdict = pytest.StashKey[_session.Verdict]()
 _recorder = pytest.StashKey[Recorder]()
-_graphs = pytest.StashKey[_graph.GraphCache]()
+_graphs = pytest.StashKey[_reuse.GraphCache]()
 
 
 def _without_bodies(config: pytest.Config) -> bool:
@@ -38,8 +40,19 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "tla(contract, scenario=None): check runtime observations against TLA+"
     )
     config.stash[_run] = _session.Run()
-    config.stash[_graphs] = _graph.GraphCache()
     _distributed.configure(config)
+    config.stash[_graphs] = _reuse.GraphCache(_store(config))
+
+
+def _store(config: pytest.Config) -> Store | None:
+    """
+    Returns the graphs in pytest's cache directory, or None if this session keeps no cache.
+    Evidence for a review counts only graphs that its own run has built.
+    """
+    if not hasattr(config, "cache"):
+        return None
+    evidence = config.getoption("tla_report") or config.getoption("tla_base")
+    return Store(partial(config.cache.mkdir, "pytest-tlaplus"), _distributed.key(config), own=bool(evidence))
 
 
 class ModelCheck(pytest.Item):
@@ -165,13 +178,13 @@ def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
 # from loading its first conftest files to its end.
 @pytest.hookimpl(wrapper=True)
 def pytest_load_initial_conftests():
-    with _graph.caching(None):
+    with _reuse.caching(None):
         return (yield)
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_cmdline_main(config: pytest.Config):
-    with _graph.caching(None):
+    with _reuse.caching(None):
         return (yield)
 
 
@@ -180,7 +193,7 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem):
     # Trace checks in this session share TLC graphs. Other items, including any session
     # nested in them, run TLC each time.
     cache = item.config.stash[_graphs] if _obligations.tracked(item) else None
-    with _graph.caching(cache):
+    with _reuse.caching(cache):
         return (yield)
 
 

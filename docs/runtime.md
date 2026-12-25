@@ -14,42 +14,12 @@ requires rejection at sample 3.
 
 ## How TLC is used
 
-Each trace check asks SANY for the model variables, then runs TLC on
+For each model, the plugin asks SANY for the variables, then runs TLC on
 a generated module in an isolated directory. TLC evaluates a view containing
 the complete state, scalar projections and required predicates. The adapter
 checks the exported states, initial choices, action labels, edges and search
 summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
-
-Within one pytest session, marked tests reuse a graph that TLC has already
-built for the same inputs:
-
-- the module path and the text of every `.tla` file in its directory
-- the configuration, fields, required predicates and timeout
-- the TLA+ tools jar and the Java executable
-- `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`
-
-To build a graph that later tests can reuse, SANY and TLC read a copy of the
-model's `.tla` files, so the graph comes from exactly the text in its key. Like
-a build in place, the check then gives a `ToolError` instead of a verdict if a
-module that TLC read changed during the run, or if a module appeared that TLC
-would have read instead. Failed builds are never reused, and a shared graph is
-read-only. TLC runs in place for every check when:
-
-- the model directory, a field or a predicate uses `RandomElement`, `TLCGet`,
-  `TLCSet`, `JavaTime` or a similar operator, because the graph can differ between runs
-- the model directory holds a `.class` file, because a Java override of a module
-  operator can read anything at run time
-- a `.tla` file in the model directory is a link, or the directory's path holds the
-  path separator or a character outside ASCII
-- `PATH` has a relative entry, or a JVM option variable holds anything but heap,
-  stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
-  an agent or a flags file
-- a file in the model directory cannot be read
-
-Each xdist worker keeps its own graphs. A session that a test starts, as
-`pytester` does, does not see that test's graphs. Calls to `Contract.check`
-outside a marked test always run TLC. The [benchmarks](benchmarks.md) show the effect.
 
 Start with the initial states. For each later sample, take one outgoing
 edge from a surviving state. Filter by the observed values, any incoming
@@ -58,6 +28,76 @@ the rejection. For a match, walk backward to discard prefixes that cannot
 reach the last sample. This keeps earlier hidden choices consistent even
 when paths later merge. A complete history includes the actions taken.
 Two different actions with the same endpoints can explain the same rows.
+
+## When a graph is reused
+
+TLC does not run for every test. A marked test reuses the graph that TLC has
+already built for the same inputs:
+
+- the module's file name and the text of every `.tla` file in its directory
+- the initial predicate, next-state action, constants, fields and required predicates
+- the Java executable, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `_JAVA_OPTIONS` and the locale
+
+Every check reads the model files again, so an edit takes effect in the next
+test. If a file or a tool changes while a check looks at them, it looks again or
+runs TLC, so that it does not mix two versions.
+
+To build such a graph, SANY and TLC read a copy of the model's `.tla` files and run
+from a copy of `tla2tools.jar`, so the graph comes from exactly the inputs that
+identify it. Java cannot be copied. If it or its options change during the run, TLC
+runs again on the original files and the graph is not kept. The check gives a
+`ToolError` instead of a verdict if a module that TLC read changed in the meantime,
+or if a module or a Java override appeared that TLC would have loaded. Failed builds
+are never kept, and tests cannot change a graph that they share. The
+[benchmarks](benchmarks.md) show what reuse saves.
+
+### Where graphs are kept
+
+Graphs are files in [pytest's cache directory](https://docs.pytest.org/en/stable/how-to/cache.html),
+by default `.pytest_cache/d/pytest-tlaplus`. Later sessions and other xdist
+workers read them there. If several workers need the same graph, one builds it
+while the others wait. On Windows, each worker builds its own. The files take
+up to 256 MB, and the oldest go first. You can delete them at any time.
+
+| Option | Effect |
+| --- | --- |
+| `--cache-clear` | Deletes the kept graphs before the session starts |
+| `-p no:cacheprovider` | Keeps graphs in memory only, so each worker builds its own |
+| `--tla-report`, `--tla-base` | Uses only graphs that this run has built, so the evidence does not depend on an earlier run |
+
+The Java executable is recognized by file identity, size and times. A kept
+graph therefore counts only on the machine that built it, and restoring the
+directory on a fresh CI machine saves nothing. Protect the directory as you
+protect the tests. Whoever can write to either can change a verdict.
+
+`java` can be a launcher that selects a JVM, such as `/usr/bin/java` on macOS
+or the shim of a version manager. The JVM behind it can change while the
+launcher stays the same. Use `--cache-clear` after you install or switch a JVM.
+
+### When TLC runs for every check
+
+A call to `Contract.check` outside a marked test always runs TLC. A pytest
+session that a test starts, as `pytester` does, has a cache of its own. Marked
+tests also run TLC each time when:
+
+- the model directory, the configuration, a field or a predicate uses
+  `RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or a similar operator, because the
+  graph can differ between runs
+- the model extends `Randomization` or `Toolbox`, for the same reason
+- the model directory holds a `.class` file or a `tlc2` folder, because Java code
+  that replaces an operator can read anything at run time
+- there is a `CommunityModules.jar` next to `tla2tools.jar`, because TLC loads such
+  overrides from it. Keep `tla2tools.jar` in a directory of its own to reuse graphs
+- `tla2tools.jar` is not exactly the released file of TLA+ tools 1.7.4
+- the model directory holds a link or a folder that is named like a module, or a module
+  with its extension in capitals
+- the path of the model directory or of the temporary directory holds the path separator
+  or a character outside ASCII
+- `PATH` has a relative entry, or a JVM option variable holds anything but heap,
+  stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
+  an agent or a flags file
+- a `.tla` file in the model directory cannot be read
 
 ## Choosing bounds
 
@@ -184,10 +224,9 @@ explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
 
-A graph that the session has not built yet launches SANY and TLC separately.
-Large graphs require memory for all reachable states and transitions, once per
-xdist worker. Generated cases and later tests reuse the graph.
-A timeout or unexpected TLC output raises `ToolError` and leaves the trace unresolved.
+A graph needs memory for all reachable states and transitions, once per xdist worker
+that uses it. A timeout or unexpected TLC output raises `ToolError` and leaves
+the trace unresolved.
 
 ## Supported input
 

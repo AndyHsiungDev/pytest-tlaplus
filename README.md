@@ -10,6 +10,11 @@ Lightweight formal verification for pytest. Check whether a test's **observed
 behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
+> **300 trace checks add 0.2 seconds to a test run.** TLC explores a model once, and
+> every later test and session reuses the result. The first run adds 0.8 seconds for a
+> model with 4,945 states. Running TLC for every test took more than six minutes.
+> [See the benchmarks](https://pytest-tlaplus.readthedocs.io/en/latest/benchmarks/).
+
 ## Why does this project need to exist?
 
 Correctness is a property of every state and transition. A TLA+ specification model can define rules,

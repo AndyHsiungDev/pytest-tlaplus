@@ -88,7 +88,7 @@ def _parse(module, contract=None):
         if contract:
             from ._graph import view_source
             name = "PytestTrace"
-            view = view_source(module, contract._settings, (), contract.fields, contract.invariants)
+            view = view_source(module, (), contract.fields, contract.invariants)
             (work / f"{name}.tla").write_text(view.rsplit("====", 1)[0] +
                                               f"PTinit == {contract._settings.init}\n"
                                               f"PTnext == {contract._settings.next}\n====\n")

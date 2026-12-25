@@ -1,5 +1,6 @@
 """Opt-in wall-clock measurements for HotSpot and TLC 1.7.4."""
 
+import os
 import re
 import subprocess
 from collections.abc import Iterator
@@ -49,7 +50,7 @@ def _timed_run(command, *, cwd, timeout):
     # still owns the deadline even if TLC hangs without emitting another line.
     with ThreadPoolExecutor(max_workers=1) as pool:
         start = perf_counter_ns()
-        with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE,
+        with subprocess.Popen(command, cwd=cwd, env=os.environ.copy(), stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as process:
             try:
                 status, output, starts, finishes = pool.submit(_read, process).result(timeout)

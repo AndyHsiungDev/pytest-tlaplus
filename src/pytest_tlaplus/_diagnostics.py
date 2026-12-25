@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._graph import permitted, plain
+from ._graph import permitted
 from ._matching import Match, avoiding, rejection_text
 from ._tools import ToolError
 
@@ -17,17 +17,17 @@ if TYPE_CHECKING:
 
 def _hidden_names(result: Match) -> list[str]:
     node = next(iter(result.graph.nodes.values()))
-    return sorted(node.values.keys() - node.row.keys())
+    return sorted(set(node.names) - set(node.fields))
 
 
 def _hidden_choices(result: Match, names: list[str]) -> dict:
     hidden, unanimous = [], []
-    for layer in result.layers:
+    for layer in result.paths.layers:
+        states = [result.graph.nodes[state].values for state in layer]
         choices = {}
         for name in names:
-            values = (result.graph.nodes[state].values[name] for state in layer)
             # Opaque TLC terms are unhashable and Python equates False and 0.
-            distinct = {json.dumps(plain(v), sort_keys=True) for v in values}
+            distinct = {json.dumps(values[name], sort_keys=True) for values in states}
             choices[name] = [json.loads(key) for key in sorted(distinct)]
         hidden.append(choices)
         unanimous.append({k: vs[0] for k, vs in choices.items() if len(vs) == 1})
@@ -39,9 +39,9 @@ def _example(result: Match, states: tuple[str, ...], actions: tuple[str, ...] | 
         # The counterexample was selected by state predicate alone.
         actions = tuple(
             next(name for a, name, b in gap if a == source and b == target)
-            for gap, source, target in zip(result.edges, states, states[1:])
+            for gap, source, target in zip(result.paths.edges, states, states[1:])
         )
-    return dict(states=[result.graph.nodes[key].copy_values() for key in states], actions=list(actions))
+    return dict(states=[result.graph.nodes[key].values for key in states], actions=list(actions))
 
 
 def _scalar(value):
@@ -89,12 +89,12 @@ def describe(
         return record
 
     names = _hidden_names(result)
-    possible = [sorted({name for _, name, _ in gap}) for gap in result.edges]
-    record.update(path_count=_path_count(result.path_count), hidden_names=names, possible_actions=possible,
+    possible = [sorted({name for _, name, _ in gap}) for gap in result.paths.edges]
+    record.update(path_count=_path_count(result.paths.count), hidden_names=names, possible_actions=possible,
                   necessary_actions=[names[0] if len(names) == 1 else None for names in possible])
-    if explain and result.witness:
+    if explain:
         record.update(_hidden_choices(result, names))
-        record["witness"] = _example(result, *result.witness)
+        record["witness"] = _example(result, *result.paths.witness)
         if result.counterexample:
             record["counterexample"] = _example(result, result.counterexample)
     return record
@@ -148,12 +148,11 @@ def actions(result: Match, required: frozenset[str]) -> dict:
         healthy = permitted(result.graph, required)
     except ToolError as exc:
         return dict(status="unresolved", reason=str(exc))
-    reachable = {name for group in healthy.edges.values() for name, _ in group}
     possible, observed = set(), set()
     if result.kind == "control" and not result.violates and not result.rejection:
-        possible = {name for gap in result.edges for _, name, _ in gap}
+        possible = {name for gap in result.paths.edges for _, name, _ in gap}
         observed = {name for name in possible if avoiding(result, action=name) is None}
-    return dict(status="resolved", hidden_names=_hidden_names(result), reachable=sorted(reachable),
+    return dict(status="resolved", hidden_names=_hidden_names(result), reachable=sorted(healthy.actions),
                 observed=sorted(observed), possible=sorted(possible - observed))
 
 

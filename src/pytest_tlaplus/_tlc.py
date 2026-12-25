@@ -12,13 +12,14 @@ from tempfile import TemporaryDirectory
 from . import _tools, timing
 from ._config import TraceConfig
 from ._tools import ToolError
+from ._watch import Revision, read, revision
 
 
-def _snapshot(module: Path) -> dict[Path, int]:
+def _snapshot(module: Path) -> dict[Path, Revision]:
     library = module.parent.resolve()
     try:
         return {
-            library / path.name: path.stat().st_ctime_ns
+            library / path.name: revision(path)
             for path in library.glob("*.tla") if path.is_file()
         }
     except OSError as exc:
@@ -34,8 +35,8 @@ class Search:
     distinct: int
     counterexample: tuple[str, ...]
     dependencies: dict[str, str]
-    # Every module TLC parsed, including standard ones from the jar.
-    modules: frozenset[str] = frozenset()
+    # The modules that TLC took from its jar.
+    standard: frozenset[str] = frozenset()
 
 
 def _read_search(
@@ -155,7 +156,7 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, timeout: float = 30, workers: int = 1,
-    revisions: dict[Path, int] | None = None, jvm: tuple[str, ...] = (),
+    revisions: dict[Path, Revision] | None = None, jvm: tuple[str, ...] = (),
 ) -> Search:
     if revisions is None:
         revisions = _snapshot(module)
@@ -163,12 +164,10 @@ def _run(
         name, *([] if standalone else ["-deadlock"]), *options,
         library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
-    dependencies = _dependencies(result.stdout, module, work, name, revisions)
+    dependencies, standard = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
         _standalone_failure(result, work / f"{name}.cfg", workers)
-    search = _read_search(result, invariant, dependencies)
-    parsed = re.findall(r"^Parsing file (.+)$", result.stdout, re.M)
-    search = replace(search, modules=frozenset(Path(path).stem for path in parsed))
+    search = replace(_read_search(result, invariant, dependencies), standard=standard)
     runs = timing._runs.get()
     if runs is not None:
         if measurement is None:
@@ -184,25 +183,27 @@ def _dependencies(output, module, work, name, siblings):
     if not {name, module.stem} <= parsed_modules or parsed_modules != processed:
         raise ToolError("Incomplete TLC module evidence", transcript=output)
 
-    dependencies = {}
+    dependencies, standard = {}, set()
     workspace = work.resolve()
     library = module.parent.resolve()
     for parsed in parsed_files:
         path = Path(parsed)
         path = path.parent.resolve() / path.name
         if path.parent == workspace:
+            # TLC unpacks the modules of its jar here.
+            standard.add(path.stem)
             continue
         if path not in siblings:
             raise ToolError(f"Unexpected imported module: {path}")
         try:
-            content = path.read_bytes()
-            if path.stat().st_ctime_ns != siblings[path]:
+            content, _ = read(path)
+            if revision(path) != siblings[path]:
                 raise ToolError(f"Imported module changed during verification: {path}")
         except OSError as exc:
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
         if path != library / module.name:
             dependencies[path.name] = sha256(content).hexdigest()
-    return dependencies
+    return dependencies, frozenset(standard - {name})
 
 
 @contextmanager
