@@ -162,6 +162,13 @@ def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
 
 
 @pytest.hookimpl(wrapper=True)
+def pytest_cmdline_main(config: pytest.Config):
+    # A session started inside a test, as pytester does, must not see that test's graphs.
+    with _graph.caching(None):
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem):
     # Trace checks in this session share TLC graphs. Other items, including any session
     # nested in them, run TLC each time.

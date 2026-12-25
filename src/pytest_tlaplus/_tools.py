@@ -183,6 +183,24 @@ def export_declarations(module: Path, *, timeout: float) -> str:
 # competing for C2 compiler threads. Long state searches still need C2.
 QUICK = ("-XX:TieredStopAtLevel=1",)
 
+def java_executable() -> str | None:
+    """
+    Finds the java that a launch from a work directory runs. Relative PATH entries
+    resolve against that directory, which never holds java.
+    """
+    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return shutil.which("java", path=os.pathsep.join(e for e in entries if os.path.isabs(e)))
+
+
+def launch_settings() -> tuple[str | None, ...]:
+    """
+    Returns the environment that selects the JVM and adds to its options. The macOS
+    launcher picks the JVM from JAVA_HOME.
+    """
+    return tuple(os.environ.get(name)
+                 for name in ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))
+
+
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
 # HotSpot waits at least 300 ms for such threads unless told otherwise.
 _PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
@@ -194,7 +212,7 @@ def _prompt_exit(timeout: float) -> tuple[str, ...]:
     Returns the option that lets TLC exit as soon as it finishes, if this JVM accepts it.
     Older JVMs refuse to start with an unknown option.
     """
-    java = shutil.which("java")
+    java = java_executable()
     if java is None:
         return ()
     try:
@@ -202,8 +220,7 @@ def _prompt_exit(timeout: float) -> tuple[str, ...]:
         found = path.stat()
     except OSError:
         return ()
-    # The macOS launcher picks the JVM from JAVA_HOME.
-    key = (path, found.st_ino, found.st_mtime_ns, os.environ.get("JAVA_HOME"))
+    key = (path, found.st_ino, found.st_mtime_ns, launch_settings())
     if key not in _supported:
         try:
             probe = subprocess.run([str(path), _PROMPT_EXIT, "-version"], stdout=subprocess.DEVNULL,

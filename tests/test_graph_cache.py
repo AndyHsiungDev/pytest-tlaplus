@@ -1,5 +1,6 @@
 """A session reuses TLC graphs only while every input that shapes them is unchanged."""
 
+import pickle
 from collections import Counter
 
 import pytest
@@ -110,28 +111,31 @@ def test_6_restored(tla):
 
 def test_changed_launch_settings_and_java_overrides_build_again(pytester, launches):
     result = run(pytester, """
-import os
-
-
 @pytest.mark.tla(model())
 def test_1_original(tla):
     walk(tla, 0, 1)
 
 
 @pytest.mark.tla(model())
-def test_2_override(tla):
-    Path("Other.class").write_bytes(b"not loaded")
+def test_2_options(tla, monkeypatch):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
     walk(tla, 0, 1)
 
 
 @pytest.mark.tla(model())
-def test_3_options(tla, monkeypatch):
-    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
+def test_3_override(tla):
+    Path("Other.CLASS").write_bytes(b"not loaded")
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_4_override_again(tla):
     walk(tla, 0, 1)
 """)
-    result.assert_outcomes(passed=2, failed=1)
-    assert "test_3_options - Failed: ToolError" in result.stdout.str()
-    assert launches == {"tlc": 2, "export_declarations": 3}
+    result.assert_outcomes(passed=3, failed=1)
+    assert "test_2_options - Failed: ToolError" in result.stdout.str()
+    # Java overrides can read anything at run time, so no check reuses a graph beside them.
+    assert launches == {"tlc": 3, "export_declarations": 4}
 
 
 def test_an_untracked_nested_session_runs_tlc_itself(pytester, launches):
@@ -142,9 +146,13 @@ def test_an_untracked_nested_session_runs_tlc_itself(pytester, launches):
 from pathlib import Path
 from pytest_tlaplus import Contract
 
+gate = Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
+                config=Path({str(pytester.path / "Gate.cfg")!r}))
+gate.check([{{"visits": 0}}, {{"visits": 1}}])
+
+
 def test_direct():
-    Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
-             config=Path({str(pytester.path / "Gate.cfg")!r})).check([{{"visits": 0}}, {{"visits": 1}}])
+    gate.check([{{"visits": 0}}, {{"visits": 1}}])
 """)
     pytester.makepyfile(test_trace=GATE + f"""
 pytest_plugins = ["pytester"]
@@ -161,15 +169,48 @@ def test_outer(tla, pytester):
     tla.observe(visits=1)
 """)
     pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", "test_trace.py").assert_outcomes(passed=1)
-    # The outer test builds once and reuses it for its trace. The nested test builds again.
-    assert launches["tlc"] == 2
+    # The outer test builds once and reuses it for its trace. The nested session builds
+    # again while it collects and while its test runs.
+    assert launches["tlc"] == 3
 
 
-def test_runtime_operators_in_fields_are_not_cached(tmp_path):
+def test_runtime_operators_and_argument_files_are_not_cached(tmp_path, monkeypatch):
     contract = gate(tmp_path)
     settings = contract._settings
-    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is not None
+    assert _graph._identity(contract.module, settings, ["visits"], [], 30) is not None
     assert _graph._identity(contract.module, settings, ("visits", "JavaTime"), (), 30) is None
+    monkeypatch.setenv("JDK_JAVA_OPTIONS", "@options.txt")
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
+
+
+def test_java_is_found_only_where_a_launch_would_find_it(tmp_path, monkeypatch):
+    local = tmp_path / "bin" / "java"
+    local.parent.mkdir()
+    local.write_text("#!/bin/sh\n")
+    local.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "bin")
+    assert _tools.java_executable() is None
+    monkeypatch.setenv("PATH", str(local.parent))
+    assert _tools.java_executable() == str(local)
+
+
+def test_the_exit_option_is_probed_again_when_launch_settings_change(monkeypatch):
+    supported = _tools._prompt_exit(30)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
+    assert _tools._prompt_exit(30) == ()
+    monkeypatch.delenv("JAVA_TOOL_OPTIONS")
+    assert _tools._prompt_exit(30) == supported
+
+
+def test_a_mismatch_with_a_shared_graph_can_be_pickled(tmp_path):
+    contract = Contract(gate(tmp_path).module, ["visits"], config=tmp_path / "Gate.cfg")
+    with caching(GraphCache()), pytest.raises(TraceMismatch) as mismatch:
+        contract.check([{"visits": 0}, {"visits": 2}])
+    copy = pickle.loads(pickle.dumps(mismatch.value))
+    assert copy.result.graph == mismatch.value.result.graph
+    with pytest.raises(TypeError):
+        next(iter(copy.result.graph.nodes.values())).row["visits"] = 9
 
 
 def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):

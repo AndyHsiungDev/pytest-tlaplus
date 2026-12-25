@@ -1,9 +1,7 @@
 """Extract complete finite state graphs annotated by TLC."""
 
 import json
-import os
 import re
-import shutil
 import threading
 from collections import OrderedDict, defaultdict
 from collections.abc import Iterator, Mapping
@@ -44,6 +42,10 @@ class Node:
     def copy_values(self) -> dict[str, Scalar | dict[str, str]]:
         return {name: plain(value) for name, value in self.values.items()}
 
+    def __reduce__(self):
+        # Read-only mappings cannot be pickled, and exceptions carry graphs.
+        return Node, (self.copy_values(), dict(self.row), self.failed)
+
 
 @dataclass(frozen=True)
 class Graph:
@@ -56,6 +58,9 @@ class Graph:
         object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
         object.__setattr__(self, "edges", MappingProxyType({k: tuple(v) for k, v in self.edges.items()}))
         object.__setattr__(self, "dependencies", MappingProxyType(dict(self.dependencies)))
+
+    def __reduce__(self):
+        return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies))
 
 
 def _declarations(xml: str, name: str) -> tuple[str, ...]:
@@ -305,10 +310,6 @@ def caching(cache: GraphCache | None) -> Iterator[None]:
         _cache.reset(token)
 
 
-# Options that the JVM reads from the environment can change what Java and TLC do.
-_LAUNCH = ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
-
-
 def _revision(path: Path) -> tuple:
     stat = path.stat()
     return str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
@@ -323,29 +324,35 @@ def _identity(
     between runs or its inputs cannot be read, so the caller runs TLC as if there were no
     cache and reports any error the same way.
     """
+    fields, rules = tuple(fields), tuple(rules)
     expressions = " ".join((*fields, *rules, settings.init, settings.next, settings.constants))
-    java = shutil.which("java")
-    if java is None or _RUNTIME.search(expressions.encode()):
+    launch = _tools.launch_settings()
+    java = _tools.java_executable()
+    # An argument file can change between checks without changing the variable.
+    if java is None or _RUNTIME.search(expressions.encode()) or "@" in "".join(filter(None, launch)):
         return None
     try:
         jar = Path(_tools.jar())
         library = module.absolute().parent.resolve()
         sources = []
-        # TLC loads any sibling module and Java overrides of module operators. File times
-        # change on every write, so an edit that is undone during a build changes the key.
         for path in sorted(library.iterdir()):
-            if path.suffix not in (".tla", ".class") or not path.is_file():
+            # Java overrides of module operators can read anything at run time.
+            if path.suffix.lower() == ".class":
+                return None
+            if path.suffix != ".tla" or not path.is_file():
                 continue
             revision = _revision(path)
             content = path.read_bytes()
-            if path.suffix == ".tla" and _RUNTIME.search(content):
+            if _RUNTIME.search(content):
                 return None
             sources.append((revision, sha256(content).hexdigest()))
+        # Adding or removing any file, even briefly, changes the directory.
+        folder = _revision(library)
         tools = (_revision(jar), _revision(Path(java).resolve()))
     except (OSError, ToolError):
         return None
-    launch = tuple(os.environ.get(name) for name in _LAUNCH)
-    return (library / module.name, tuple(sources), settings, fields, rules, timeout, tools, launch)
+    return (library / module.name, folder, tuple(sources), settings, fields, rules, timeout,
+            tools, launch)
 
 
 def load(
@@ -358,17 +365,26 @@ def load(
     key = None if cache is None else _identity(module, settings, fields, rules, timeout)
     if key is not None and (graph := cache.get(key)) is not None:
         return graph
-    graph = _build(module, settings, fields, rules, timeout=timeout)
-    # Keep the graph only if no input changed while TLC ran.
-    if key is not None and _identity(module, settings, fields, rules, timeout) == key:
-        cache.put(key, graph)
+    graph, revisions = _build(module, settings, fields, rules, timeout=timeout)
+    # Keep the graph only if TLC saw the files the key names, and nothing changed since.
+    if key is not None:
+        named = {Path(revision[0]): revision[4] for revision, _ in key[2]}
+        if named == revisions and _identity(module, settings, fields, rules, timeout) == key:
+            cache.put(key, graph)
     return graph
 
 
 def _build(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
     *, timeout: float,
-) -> Graph:
+) -> tuple[Graph, dict[Path, int]]:
+    """
+    Runs SANY and TLC on the module as it is now. Also returns the file revisions that TLC
+    started from, which stayed the same until it finished.
+
+    Raises
+        ToolError: the graph cannot be built, or a module changed while TLC ran.
+    """
     projection = Projection(fields)
     revisions = _tlc._snapshot(module)
     names = variables(module, timeout=timeout)
@@ -385,7 +401,7 @@ def _build(
             lines = (work / "graph.dot").read_text().splitlines()
         except (OSError, UnicodeError) as exc:
             raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
-    return _decode(search, lines, names, projection, rules)
+    return _decode(search, lines, names, projection, rules), revisions
 
 
 def permitted(graph: Graph, required: frozenset[str]) -> Graph:
