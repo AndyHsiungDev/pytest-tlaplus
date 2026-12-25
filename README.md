@@ -7,7 +7,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/LICENSE)
 
 Lightweight formal verification for pytest. Check whether a test's **observed
-behavior is allowed by a TLA+ model**. The plugin depends only on pytest and runs
+behavior is allowed by a TLA+ model**, and check the safety and liveness properties
+of the model itself from pytest. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
 > **300 trace checks add 0.2 seconds to a test run.** TLC explores a model once, and
@@ -26,6 +27,16 @@ judging the trace that the code produced. Model checking proves properties of
 a model within its configured bounds and testing samples points in a program.
 Trace checking links both by testing whether the model allows what the
 program did in a given test.
+
+| Check | What it covers | Safety | Liveness |
+| --- | --- | --- | --- |
+| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold | Not checked |
+| `pytest --tla-model-check` | Every reachable state of the model, without your Python code | Invariants and deadlock | Temporal properties |
+
+A safety property says that something bad never happens, such as shipping an unpaid
+order. A liveness property says that something good happens in the end, such as shipping
+every paid order. A test ends after finitely many steps, so only the model check can
+decide liveness.
 
 ![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
@@ -150,7 +161,7 @@ a check of the observations recorded up to that point.
 | `--tla-report=FILE` | Write verified and failed traces and action coverage as JSON |
 | `--tla-partial` | Allow a selection that leaves out required cases, such as `-k control` |
 | `--tla-skip-missing-tools` | Skip the checks if Java or the TLA+ tools jar is missing |
-| `--tla-model-check` | Run only the configured standalone TLC profiles |
+| `--tla-model-check` | Run only the configured model checks: invariants, deadlock and temporal properties |
 
 Explained output and reports can contain sensitive application data. The
 optional pytest-xdist plugin can split scenarios across workers with `-n`.
@@ -159,6 +170,8 @@ optional pytest-xdist plugin can split scenarios across workers with `-n`.
   check that a test exercises the risk and catches the defect.
 - [Action labels](https://pytest-tlaplus.readthedocs.io/en/latest/runtime/#labeling-an-action)
   tie an observation to a named model action.
+- [Liveness checks](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/#check-that-something-happens-in-the-end)
+  add a fairness assumption and a temporal property to a model.
 
 ## Limitations
 
@@ -168,7 +181,9 @@ unbounded models need this change even for short traces. Cycles are fine.
 Choose bounds that still allow the behavior you want to detect.
 
 A passing trace means one model path explains the recorded observations.
-Untested inputs, other schedules, and unobserved effects are outside that result.
+Untested inputs, other schedules, unobserved effects and eventual progress are outside
+that result. For example, a trace that ends with a paid order passes, even if the
+application never ships it.
 See [runtime semantics and limitations](https://pytest-tlaplus.readthedocs.io/en/latest/runtime/) for details.
 
 ## Contributions

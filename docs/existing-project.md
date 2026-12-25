@@ -54,11 +54,52 @@ when an imported sibling is at fault. A generated wrapper location calls for
 checking the configured operator names.
 
 `--tla-model-check` collects only the named profiles. Each uses its original
-configuration bytes, including deadlock settings. Use `-k small` to narrow
+configuration bytes, including deadlock settings, `SPECIFICATION` and temporal properties. Use `-k small` to narrow
 the selection. An empty selection fails. The order model reaches three states.
 A standalone violation reports a counterexample. A timeout, missing binding
 or incomplete result leaves the check unresolved. Ordinary pytest collection
 downloads nothing and starts no JVM.
+
+## Check that something happens in the end
+
+`PaymentBeforeShipping` is a safety property. It holds even if no order ever ships.
+To require that every paid order ships in the end, add a fairness assumption and a
+temporal property. Save them next to the model as `specs/OrderProgress.tla`.
+
+```tla
+---- MODULE OrderProgress ----
+EXTENDS Order
+vars == <<status, paid, shipped>>
+FairSpec == Init /\ [][Next]_vars /\ WF_vars(Ship)
+PaidIsShipped == paid ~> shipped
+====
+```
+
+Save the configuration as `specs/OrderProgress.cfg`.
+
+```text
+SPECIFICATION FairSpec
+CONSTANT InitialStatus = "new"
+PROPERTY PaidIsShipped
+CHECK_DEADLOCK FALSE
+```
+
+```sh
+pytest-tlaplus init --model specs/OrderProgress.tla --name progress
+python -m pytest --tla-model-check -k progress
+```
+
+`WF_vars(Ship)` says that shipping does not stay possible forever without happening.
+Remove it to see the property fail. TLC then reports a paid order that stays as it is.
+
+```text
+progress PropertyViolation: Temporal properties were violated. (PaidIsShipped)
+```
+
+This is a result about the model. It relies on the fairness assumption, so check that
+the application really retries or schedules that step. Keep a profile like this one
+separate from the profile for traces, which accepts `INIT` and `NEXT` but not
+`SPECIFICATION` or `PROPERTY`.
 
 ## Observe the existing order fixture
 

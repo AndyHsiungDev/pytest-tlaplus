@@ -203,12 +203,14 @@ reported as universally failed. The terminal shows up to five alternatives.
 An assertion or exception in the test body keeps its original traceback.
 The additional TLA+ section checks the recorded prefix, even on a failed
 fault challenge. Fewer than two observations give an unavailable diagnosis.
-No failed body earns evidence. Use `pytest --tla-model-check` for configured standalone profiles. To check an
-invariant on **every reachable state** run TLC separately over the unrestricted
-model. For the included example, from the repository root, run
+No failed body earns evidence.
+
+To check an invariant on **every reachable state**, or a temporal property, run
+`pytest --tla-model-check` over the [configured profiles](existing-project.md#set-up-the-project).
+For the included example, from the repository root, run
 
 ```sh
-(cd examples && java -cp "$TLA2TOOLS_JAR" tlc2.TLC -config Approval.cfg Approval)
+python -m pytest --tla-model-check -k approval
 ```
 
 A `ToolError` message names the problem without the raw tool output, which can
@@ -223,6 +225,12 @@ A passing trace establishes that one model path
 explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
+
+A trace that stops early is legal, so a test whose order is paid and never shipped
+passes. Use a [scenario](obligations.md) to require that a test reaches a given state.
+Use a [temporal property](existing-project.md#check-that-something-happens-in-the-end)
+to check that the model always reaches it. Neither one shows that the application
+makes progress outside the test.
 
 A graph needs memory for all reachable states and transitions, once per xdist worker
 that uses it. A timeout or unexpected TLC output raises `ToolError` and leaves
