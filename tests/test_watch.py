@@ -112,6 +112,33 @@ def test_a_look_finds_the_inputs_of_one_moment(tmp_path, monkeypatch, one, other
         change()
 
 
+def test_an_upgrade_during_a_look_does_not_mix_two_installations(tmp_path, monkeypatch):
+    monkeypatch.setattr(_tools, "_RELEASE", sha256(RELEASED).hexdigest())
+    model, old, new, link = (tmp_path / name for name in ("model", "1", "2", "current"))
+    model.mkdir()
+    contract = gate(model)
+    for folder in (old, new):
+        folder.mkdir()
+        (folder / "tla2tools.jar").write_bytes(RELEASED)
+        (folder / "CommunityModules.jar").touch()
+    monkeypatch.setenv("TLA2TOOLS_JAR", str(link / "tla2tools.jar"))
+
+    def install(folder):
+        link.unlink(missing_ok=True)
+        link.symlink_to(folder)
+
+    def upgrade():
+        install(new)
+        # What is left of the old version could be reused, but it is no longer in place.
+        (old / "CommunityModules.jar").unlink()
+
+    install(old)
+    for found in at_every_moment(lambda: key(contract), upgrade):
+        assert found is None
+        install(old)
+        (old / "CommunityModules.jar").touch()
+
+
 def test_bounds_that_take_turns_are_not_seen_together(tmp_path, monkeypatch):
     contract = gate(tmp_path)
     bounds = {tmp_path / "A.tla", tmp_path / "B.tla"}

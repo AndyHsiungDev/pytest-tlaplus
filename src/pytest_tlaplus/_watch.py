@@ -7,7 +7,9 @@ Revision = tuple[int, ...]
 
 
 def _revision(found: os.stat_result) -> Revision:
-    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+    # On Windows, this is another time for an open file than for its path.
+    changed = 0 if os.name == "nt" else found.st_ctime_ns
+    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, changed
 
 
 def revision(path: str | os.PathLike) -> Revision:

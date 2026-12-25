@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from collections import Counter
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from pytest_tlaplus._reuse import GraphCache, caching, identify
 from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus._watch import Watch
 from pytest_tlaplus.coverage import explore
+from pytest_tlaplus.timing import measure_tlc
 from tests.gate import gate, key, own_jar, visits
 from tests.test_diagnostics import GATE
 from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
@@ -681,6 +683,20 @@ def test_files_and_tools_that_change_together_are_not_mixed(tmp_path, monkeypatc
 def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
     assert (_tools.toolchain(Watch()) is not None) is stated
+
+
+@pytest.mark.parametrize("context", [nullcontext, measure_tlc])
+def test_java_sees_only_the_environment_that_identifies_a_graph(tmp_path, context):
+    name = "JAVA_TOOL_OPTIONS"
+    try:
+        # A change that os.environ does not show, so no kept graph takes it into account.
+        os.putenv(name, "-XX:NoSuchOption=1")
+        with context():
+            gate(tmp_path).check(visits(0, 1))
+    finally:
+        os.unsetenv(name)
+        if name in os.environ:
+            os.putenv(name, os.environ[name])
 
 
 @pytest.mark.skipif(shutil.which("javac") is None, reason="No Java compiler")

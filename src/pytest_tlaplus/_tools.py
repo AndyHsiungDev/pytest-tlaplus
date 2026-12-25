@@ -127,8 +127,10 @@ def java(
     """
     command = ["java", f"-Djava.io.tmpdir={work}", *arguments]
     with _launch_errors(operation, timeout):
-        return subprocess.run(command, cwd=work, stdout=subprocess.PIPE, stderr=stderr,
-                              text=True, timeout=timeout)
+        # Without `env`, Java would also see changes that os.environ does not show. A graph
+        # is identified by what it shows.
+        return subprocess.run(command, cwd=work, env=os.environ.copy(), stdout=subprocess.PIPE,
+                              stderr=stderr, text=True, timeout=timeout)
 
 
 def check_version(*, work: Path, timeout: float) -> None:
@@ -320,9 +322,11 @@ def toolchain(watch: Watch) -> tuple | None:
         if (os.path.lexists(os.path.join(folder, "CommunityModules.jar"))
                 or not _released(path, watch.add(path))):
             return None
-        # A java can appear in an earlier folder of PATH and no revision shows it. This look
-        # is the last one, so everything else is still watched when it happens.
+        # No revision shows which java comes first on PATH, or where links in the path of the
+        # jar lead. These looks are the last ones, so everything else is still watched.
         java = shutil.which("java")
-        return java and (watch.add(java), tuple(map(os.environ.get, _SETTINGS)))
+        if java is None or jar() != path:
+            return None
+        return watch.add(java), tuple(map(os.environ.get, _SETTINGS))
     except (OSError, ToolError):
         return None
