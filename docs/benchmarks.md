@@ -10,9 +10,9 @@ Wall time of a whole pytest process:
 
 | Model | Without checks | First session | Later sessions |
 | --- | --- | --- | --- |
-| medium, 492 states | 0.21 s | 0.87 s | 0.38 s |
-| large, 4,945 states | 0.21 s | 0.97 s | 0.42 s |
-| xlarge, 41,986 states | 0.22 s | 1.77 s | 0.67 s |
+| medium, 492 states | 0.21 s | 0.88 s | 0.40 s |
+| large, 4,945 states | 0.21 s | 0.99 s | 0.43 s |
+| xlarge, 41,986 states | 0.21 s | 1.77 s | 0.68 s |
 
 The first session runs TLC once to build the graph of the model. Later sessions
 [find the graph on disk](runtime.md#where-graphs-are-kept) and start no JVM.
@@ -21,9 +21,9 @@ With `-n auto`, so with 11 pytest-xdist workers:
 
 | Model | Without checks | First session | Later sessions |
 | --- | --- | --- | --- |
-| medium, 492 states | 0.70 s | 1.28 s | 0.79 s |
-| large, 4,945 states | 0.69 s | 1.42 s | 0.83 s |
-| xlarge, 41,986 states | 0.69 s | 2.60 s | 1.28 s |
+| medium, 492 states | 0.69 s | 1.29 s | 0.79 s |
+| large, 4,945 states | 0.69 s | 1.43 s | 0.84 s |
+| xlarge, 41,986 states | 0.69 s | 2.60 s | 1.29 s |
 
 One worker builds the graph while the others wait for it. The tests do little
 more than record a trace, so the workers cost more time than they save. Use
@@ -33,18 +33,18 @@ A single check of a trace with 41 observations:
 
 | Model | First check | Later checks |
 | --- | --- | --- |
-| medium, 492 states | 478 ms | 0.26 ms |
-| large, 4,945 states | 570 ms | 0.26 ms |
-| xlarge, 41,986 states | 1,309 ms | 0.26 ms |
+| medium, 492 states | 467 ms | 0.30 ms |
+| large, 4,945 states | 565 ms | 0.30 ms |
+| xlarge, 41,986 states | 1,277 ms | 0.30 ms |
 
 CPU time and peak memory of pytest, its workers and every JVM together:
 
 | First / later session | CPU time, serial | Memory, serial | CPU time, `-n auto` | Memory, `-n auto` |
 | --- | --- | --- | --- | --- |
-| without checks | 0.2 s | 37 MB | 2.5 s | 464 MB |
-| medium | 1.1 / 0.4 s | 162 / 41 MB | 4.2 / 3.5 s | 603 / 495 MB |
-| large | 1.2 / 0.4 s | 186 / 50 MB | 4.8 / 4.0 s | 632 / 591 MB |
-| xlarge | 2.1 / 0.7 s | 317 / 112 MB | 10.0 / 8.6 s | 1,231 / 1,239 MB |
+| without checks | 0.2 s | 37 MB | 2.5 s | 463 MB |
+| medium | 1.1 / 0.4 s | 156 / 41 MB | 4.2 / 3.5 s | 566 / 495 MB |
+| large | 1.2 / 0.5 s | 199 / 50 MB | 4.8 / 4.0 s | 627 / 591 MB |
+| xlarge | 2.1 / 0.7 s | 317 / 112 MB | 10.0 / 8.8 s | 1,252 / 1,258 MB |
 
 Measured on an 11-core Apple Silicon Mac with 36 GB of memory, Python 3.13,
 Java 23 and TLC 1.7.4. Each time is the fastest of at least five runs.
@@ -71,8 +71,8 @@ watches.
 | --- | --- | --- | --- |
 | Version 0.2.1 | for every test | 374 s | 74 s |
 | [Graphs shared by the tests of a process](https://github.com/AndyHsiungDev/pytest-tlaplus/pull/32) | once per worker | 1.24 s | 2.46 s |
-| Graphs shared on disk, first session | once | 0.97 s | 1.42 s |
-| Graphs shared on disk, later sessions | never | 0.42 s | 0.83 s |
+| Graphs shared on disk, first session | once | 0.99 s | 1.43 s |
+| Graphs shared on disk, later sessions | never | 0.43 s | 0.84 s |
 | Without checks | never | 0.21 s | 0.69 s |
 
 The first row comes from the [baseline](#baseline) below.
