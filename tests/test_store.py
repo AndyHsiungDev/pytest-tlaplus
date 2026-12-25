@@ -1,5 +1,6 @@
 """Workers and later sessions reuse a graph only while nothing that shapes it has changed."""
 
+import errno
 import os
 import shlex
 import shutil
@@ -97,11 +98,17 @@ def test_evidence_rests_on_graphs_of_its_own_run(session):
     assert session() == (9, 3, 0)
 
 
+def without_last_line(content):
+    record = zlib.decompress(content[_store._SEAL:]).rstrip()
+    return content[:_store._SEAL] + zlib.compress(record[:record.rindex(b"\n")])
+
+
 @pytest.mark.parametrize("damage", [
     lambda content: b"",
     lambda content: content[:-1],
     lambda content: content[:-20] + bytes(20),
-], ids=["empty", "cut off", "overwritten"])
+    without_last_line,
+], ids=["empty", "cut off", "overwritten", "incomplete graph"])
 def test_a_damaged_record_is_built_again(tmp_path, folder, tlc_runs, damage):
     contract = gate(tmp_path)
     check(contract, Store(lambda: folder, b""), 0, 1, 2)
@@ -217,6 +224,16 @@ def test_the_oldest_records_go_first(folder):
         assert lock.exists()
     assert store.read(("old",)) is None
     assert store.read(("new",)).text.endswith("new") and store.read(("newer",)).text.endswith("newer")
+
+
+def test_a_file_system_without_locks_lets_every_process_build(folder, monkeypatch):
+    def refuse(*args):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(_store, "flock", refuse)
+    with Store(lambda: folder, b"").turn(("key",), 5) as waited:
+        assert not waited
+    assert not list(folder.iterdir())
 
 
 def test_a_process_waits_for_a_builder_only_while_it_lives(folder, monkeypatch):
