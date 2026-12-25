@@ -17,8 +17,8 @@ def revision(path: str | os.PathLike) -> Revision:
     """
     Identifies the state of a file, or of the names in a folder. Every change that the clock
     of the file system can tell apart leads to another revision, even one that restores an
-    earlier state. On Windows, a file that keeps its size and gets its old time back is an
-    exception.
+    earlier state. On Windows, only the size and the time of a file show a change, and the
+    time can be late until the file is closed.
     """
     return _revision(os.stat(path))
 

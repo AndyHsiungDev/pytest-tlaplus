@@ -41,7 +41,7 @@ already built for the same inputs:
 
 Every check reads the model files again, so an edit takes effect in the next
 test. If a file or a tool changes while a check looks at them, it looks again or
-runs TLC, so it never mixes two versions.
+runs TLC, so that it does not mix two versions.
 
 To build such a graph, SANY and TLC read a copy of the model's `.tla` files and run
 from a copy of `tla2tools.jar`, so the graph comes from exactly the inputs that

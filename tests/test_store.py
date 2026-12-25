@@ -236,7 +236,7 @@ def test_a_process_that_cannot_read_its_code_shares_no_graphs(tmp_path):
     (package / ".#_graph.py").symlink_to("nowhere")
 
     def name(place):
-        script = "import sys; sys.path[:] = sys.argv[1:]; from pytest_tlaplus import _store; print(_store._PLUGIN)"
+        script = "import sys; sys.path[:] = sys.argv[1:]; from pytest_tlaplus._code import identity; print(identity())"
         # Without the site module, coverage does not record these copies.
         command = [sys.executable, "-S", "-c", script, place, *sys.path]
         return subprocess.run(command, check=True, capture_output=True).stdout

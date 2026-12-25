@@ -24,9 +24,6 @@ except ImportError:
 
 _SUMMARY = ("initial", "generated_initial", "depth", "generated", "distinct", "dependencies")
 _SEAL = sha256().digest_size
-# The code that runs TLC and reads its dumps. All of it has been loaded by now, and an upgrade
-# can replace the files later.
-_PLUGIN = identity()
 
 
 class Store:
@@ -47,7 +44,7 @@ class Store:
 
     def _path(self, key: tuple) -> Path:
         # A digest, because the key holds environment variables that can contain secrets.
-        return self._directory() / sha256(f"{_PLUGIN} {key}".encode()).hexdigest()
+        return self._directory() / sha256(f"{identity()} {key}".encode()).hexdigest()
 
     def _seal(self, body: bytes) -> bytes:
         return hmac.digest(self._run, b"TLC dump" + body, "sha256")
