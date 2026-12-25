@@ -80,7 +80,7 @@ def caching(cache: GraphCache | None) -> Iterator[None]:
 # A model that reads the clock, randomness or TLC registers can explore differently on
 # every run, so each check keeps its own TLC run.
 _RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
-                      rb"|TLCGet|TLCSet|JavaTime|IOExec|IOEnv)\b")
+                      rb"|TLCGet|TLCSet|JavaTime)\b")
 # The standard modules that hold no other operator of that kind. TLC tells which modules it
 # took from its jar. One that is not listed here can differ on every run, as Randomization does.
 _STANDARD = {"Bags", "FiniteSets", "Integers", "Naturals", "RealTime", "Reals", "Sequences", "TLC"}
@@ -240,9 +240,10 @@ def _confirm(
     instead.
 
     Raises
-        ToolError: the directory moved, or such a module changed, vanished or appeared.
+        ToolError: the directory moved or got a file that a copy cannot reproduce, or such a
+            module changed, vanished or appeared.
     """
-    if module.absolute().parent.resolve() != source:
+    if module.absolute().parent.resolve() != source or _sources(source) is None:
         raise ToolError(f"TLA+ module directory changed during verification: {source}")
     for name in sorted(search.standard):
         # TLC took this module from its jar. A sibling of that name would win now.

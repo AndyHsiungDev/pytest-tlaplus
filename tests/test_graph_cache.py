@@ -5,6 +5,7 @@ import pickle
 import shlex
 import shutil
 from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -382,6 +383,7 @@ def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
     ("is restored", "Imported module changed during verification"),
     ("disappears", "Cannot read imported module"),
     ("shadows a standard module", "Unexpected imported module"),
+    ("gets a Java override", "directory changed during verification"),
 ])
 def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeypatch, event, message):
     module = tmp_path / "Public.tla"
@@ -397,6 +399,7 @@ def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeyp
             "is restored": lambda: imported.write_text(source),
             "disappears": imported.unlink,
             "shadows a standard module": lambda: (tmp_path / "Naturals.tla").write_text("broken"),
+            "gets a Java override": (tmp_path / "Approval.class").touch,
         }[event]
         wrap_tlc(monkeypatch, after=lambda result, work: move())
     with caching(GraphCache()), pytest.raises(ToolError, match=message):
@@ -489,6 +492,26 @@ def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, nam
     folder.mkdir()
     contract = gate(folder)
     assert identify(contract.module, contract._settings, ("visits",), ()) is None
+
+
+def test_only_the_released_jar_on_its_own_allows_reuse(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    jar = Path(shutil.copy(os.environ["TLA2TOOLS_JAR"], tmp_path))
+    monkeypatch.setenv("TLA2TOOLS_JAR", str(jar))
+
+    def reusable():
+        return identify(contract.module, contract._settings, ("visits",), ()) is not None
+
+    assert reusable()
+    # The manifest of the jar adds this sibling to the class path.
+    companion = tmp_path / "CommunityModules.jar"
+    companion.touch()
+    assert not reusable()
+    companion.unlink()
+    assert reusable()
+    with jar.open("ab") as file:
+        file.write(b"more")
+    assert not reusable()
 
 
 @pytest.mark.parametrize(("options", "stated"), [

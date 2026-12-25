@@ -7,6 +7,8 @@ import stat
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -245,12 +247,30 @@ def _revision(path: str) -> tuple[int, ...]:
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
 
 
+# The digest of tla2tools.jar 1.7.4 as released. Another build can print the same version.
+_RELEASE = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+
+@lru_cache
+def _companion(jar: str, revision: tuple[int, ...]) -> str | None:
+    """
+    Returns the only other file that the released jar loads code from, whether it exists or
+    not. Returns None for any other jar. The revision makes the cache notice a new file.
+    """
+    path = Path(jar).resolve()
+    if os.pathsep in str(path) or sha256(path.read_bytes()).hexdigest() != _RELEASE:
+        return None
+    # The manifest of the jar adds this sibling to the class path.
+    return str(path.with_name("CommunityModules.jar"))
+
+
 def toolchain() -> tuple | None:
     """
-    Identifies the jar, the java and the environment that a launch uses now. Returns None if
-    one of them is missing, or if a launch can depend on something else. A relative PATH
-    entry resolves against the work directory of each launch, and some options read files
-    that can change while the option stays the same.
+    Identifies the java and the environment in which a launch would run the released TLC now.
+    Returns None if one of the tools is missing, or if a launch can depend on something
+    else: another jar, community modules, a relative PATH entry, which resolves against the
+    work directory of each launch, or an option that names a file, which can change while the
+    option stays the same.
     """
     folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
     options = " ".join(os.environ.get(name, "") for name in _JVM_OPTIONS).split()
@@ -259,6 +279,9 @@ def toolchain() -> tuple | None:
             or not all(map(_STATED_OPTION.fullmatch, options))):
         return None
     try:
-        return _revision(configured), _revision(java), tuple(map(os.environ.get, _SETTINGS))
+        companion = _companion(configured, _revision(configured))
+        if companion is None or os.path.exists(companion):
+            return None
+        return _revision(java), tuple(map(os.environ.get, _SETTINGS))
     except OSError:
         return None
