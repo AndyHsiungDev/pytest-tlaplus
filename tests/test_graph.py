@@ -7,7 +7,8 @@ import pytest
 
 from pytest_tlaplus import ToolError
 from pytest_tlaplus._config import TraceConfig
-from pytest_tlaplus._graph import load, permitted, variables, view_source
+from pytest_tlaplus._graph import permitted, variables, view_source
+from pytest_tlaplus._reuse import load
 from pytest_tlaplus._tlc import standalone, violates
 from pytest_tlaplus._tools import MissingTool
 from pytest_tlaplus.timing import measure_tlc
@@ -46,7 +47,7 @@ def test_complete_view_includes_hidden_variables(tmp_path):
     model = gate(tmp_path, invariants=("FewVisits",))
     names = variables(model.module)
     assert names == ("banned", "visits")
-    source = view_source(model.module, model._settings, names, model.fields, model.invariants)
+    source = view_source(model.module, names, model.fields, model.invariants)
     assert "PTview == <<banned, visits, visits, FewVisits>>" in source
     graph = load(model.module, model._settings, model.fields, model.invariants)
     assert len(graph.nodes) == 8

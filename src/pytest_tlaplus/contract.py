@@ -193,7 +193,7 @@ class Contract:
         return Projection(self.fields)
 
     def _graph(self, monitor: str | None = None):
-        from ._graph import load
+        from ._reuse import load
 
         rules = self.invariants
         if monitor and monitor not in rules:

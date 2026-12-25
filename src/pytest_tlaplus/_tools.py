@@ -183,77 +183,9 @@ def export_declarations(module: Path, *, timeout: float) -> str:
 # competing for C2 compiler threads. Long state searches still need C2.
 QUICK = ("-XX:TieredStopAtLevel=1",)
 
-def java_executable() -> str | None:
-    """
-    Finds the java that a launch from a work directory runs. Relative PATH entries
-    resolve against that directory, which never holds java.
-    """
-    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    return shutil.which("java", path=os.pathsep.join(e for e in entries if os.path.isabs(e)))
-
-
-def launch_settings() -> tuple[str | None, ...]:
-    """
-    Returns the environment that selects the JVM and adds to its options. The macOS
-    launcher picks the JVM from JAVA_HOME.
-    """
-    return tuple(os.environ.get(name)
-                 for name in ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))
-
-
-# JVM options whose whole effect is in their text. An argument file, an agent, a flags
-# file or a property that names a file can change while the option stays the same.
-_STATED_OPTION = re.compile(
-    r"-X(?:ms|mx|ss)\d+[kKmMgGtT]?"
-    r"|-XX:[+-]\w+"
-    r"|-XX:(?!\w*(?i:file|flags|path|dir))\w+=[\w.+-]*"
-    r"|-D(?![\w.]*(?i:file|path|dir|properties|config|policy)=)[\w.]+=[^/\\@\s]*"
-)
-
-
-def reproducible_launch() -> bool:
-    """
-    Whether the environment alone decides which java runs and with which options. A
-    relative PATH entry resolves against each launch's work directory, and some options
-    read files that can change while the option stays the same.
-    """
-    entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    options = " ".join(filter(None, launch_settings()[1:])).split()
-    return (all(os.path.isabs(e) for e in entries)
-            and all(_STATED_OPTION.fullmatch(option) for option in options))
-
-
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
 # HotSpot waits at least 300 ms for such threads unless told otherwise.
-_PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
-_supported: dict[tuple, bool] = {}
-
-
-def _prompt_exit(timeout: float) -> tuple[str, ...]:
-    """
-    Returns the option that lets TLC exit as soon as it finishes, if this JVM accepts it.
-    Older JVMs refuse to start with an unknown option.
-    """
-    java = java_executable()
-    if java is None or not reproducible_launch():
-        return ()
-    try:
-        path = Path(java).resolve()
-        found = path.stat()
-    except OSError:
-        return ()
-    key = (path, found.st_ino, found.st_mtime_ns, launch_settings())
-    if key not in _supported:
-        # Like any launch, the probe keeps whatever the JVM writes out of the project.
-        try:
-            with TemporaryDirectory(prefix="pytest-tlaplus-") as work:
-                probe = subprocess.run([java, f"-Djava.io.tmpdir={work}", _PROMPT_EXIT, "-version"],
-                                       cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                       timeout=timeout)
-        except (OSError, subprocess.TimeoutExpired):
-            return ()
-        _supported[key] = probe.returncode == 0
-    return (_PROMPT_EXIT,) if _supported[key] else ()
+PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
 
 
 def tlc(
@@ -268,19 +200,61 @@ def tlc(
         MissingTool: the jar or Java is absent.
         ToolError: the module does not parse, or another TLC version answered.
     """
-    arguments = ("-XX:+UseParallelGC", *_prompt_exit(timeout), *jvm, f"-DTLA-Library={library}",
-                 "-cp", jar(), "tlc2.TLC", "-workers", str(workers), *options, name)
-    measurement = None
-    if timing._runs.get() is None:
-        result = java(*arguments, work=work, timeout=timeout, operation="TLC")
-    else:
+    def launch(*jvm: str) -> tuple[subprocess.CompletedProcess, timing.Timing | None]:
+        arguments = (*jvm, "-XX:+UseParallelGC", f"-DTLA-Library={library}", "-cp", jar(),
+                     "tlc2.TLC", "-workers", str(workers), *options, name)
+        if timing._runs.get() is None:
+            return java(*arguments, work=work, timeout=timeout, operation="TLC"), None
         with _launch_errors("TLC", timeout):
-            result, measurement = timing._timed_run(
-                ["java", f"-Djava.io.tmpdir={work}", *arguments], cwd=work, timeout=timeout,
-            )
+            return timing._timed_run(["java", f"-Djava.io.tmpdir={work}", *arguments],
+                                     cwd=work, timeout=timeout)
+
+    result, measurement = launch(PROMPT_EXIT, *jvm)
+    # An older JVM names the option that it does not know and refuses to start.
+    if result.returncode and PROMPT_EXIT.removeprefix("-XX:") in result.stdout:
+        result, measurement = launch(*jvm)
     if f"TLC2 {_VERSION}" not in result.stdout:
         raise ToolError("Cannot verify TLC version. Use TLA+ tools 1.7.4", transcript=result.stdout)
     if result.returncode and re.search(r"^Error: Parsing or semantic analysis failed\.$", result.stdout, re.M):
         if problem := parse_error(result.stdout, f"{name}.tla"):
             raise ToolError(problem)
     return result, measurement
+
+
+# The macOS launcher picks the JVM from JAVA_HOME. The locale decides how older JVMs decode
+# a module.
+_JVM_OPTIONS = ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+_SETTINGS = (*_JVM_OPTIONS, "JAVA_HOME", "LC_ALL", "LC_CTYPE", "LANG")
+
+# JVM options whose whole effect is in their text. An argument file, an agent, a flags
+# file or a property that names a file can change while the option stays the same.
+_STATED_OPTION = re.compile(
+    r"-X(?:ms|mx|ss)\d+[kKmMgGtT]?"
+    r"|-XX:[+-]\w+"
+    r"|-XX:(?!\w*(?i:file|flags|path|dir))\w+=[\w.+-]*"
+    r"|-D(?![\w.]*(?i:file|path|dir|properties|config|policy)=)[\w.]+=[^/\\@\s]*"
+)
+
+
+def _revision(path: str) -> tuple[int, ...]:
+    found = os.stat(path)
+    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+
+
+def toolchain() -> tuple | None:
+    """
+    Identifies the jar, the java and the environment that a launch uses now. Returns None if
+    one of them is missing, or if a launch can depend on something else. A relative PATH
+    entry resolves against the work directory of each launch, and some options read files
+    that can change while the option stays the same.
+    """
+    folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    options = " ".join(os.environ.get(name, "") for name in _JVM_OPTIONS).split()
+    configured, java = os.environ.get("TLA2TOOLS_JAR"), shutil.which("java")
+    if (not configured or java is None or not all(map(os.path.isabs, folders))
+            or not all(map(_STATED_OPTION.fullmatch, options))):
+        return None
+    try:
+        return _revision(configured), _revision(java), tuple(map(os.environ.get, _SETTINGS))
+    except OSError:
+        return None

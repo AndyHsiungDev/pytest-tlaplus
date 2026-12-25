@@ -1,0 +1,279 @@
+"""Reuse a TLC graph while every input that shapes it is unchanged."""
+
+import os
+import re
+import threading
+from collections import OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
+from hashlib import sha256
+from operator import attrgetter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import NamedTuple
+
+from . import _graph, _tlc, _tools
+from ._config import TraceConfig
+from ._graph import Graph
+from ._store import Store
+from ._tlc import Search
+from ._tools import ToolError
+
+Sources = tuple[tuple[str, str], ...]
+
+
+class Key(NamedTuple):
+    """Every input that shapes a graph."""
+
+    module: str
+    sources: Sources
+    tools: tuple
+    # The initial predicate, the next-state action and the constants.
+    settings: tuple[str, str, str]
+    fields: tuple[str, ...]
+    rules: tuple[str, ...]
+
+
+class GraphCache:
+    """
+    Graphs that one pytest session has used, and the store that it shares with other
+    processes. The least recently used graph goes first once `capacity` is reached.
+    """
+
+    def __init__(self, store: Store | None = None, *, capacity: int = 16):
+        self.store = store
+        self.capacity = capacity
+        # The state variables of each module that SANY has parsed.
+        self.names: dict[tuple, tuple[str, ...]] = {}
+        self._graphs: OrderedDict[Key, Graph] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: Key) -> Graph | None:
+        with self._lock:
+            graph = self._graphs.get(key)
+            if graph is not None:
+                self._graphs.move_to_end(key)
+            return graph
+
+    def put(self, key: Key, graph: Graph) -> None:
+        with self._lock:
+            self._graphs[key] = graph
+            self._graphs.move_to_end(key)
+            while len(self._graphs) > self.capacity:
+                self._graphs.popitem(last=False)
+
+
+_cache = ContextVar[GraphCache | None]("graph_cache", default=None)
+
+
+@contextmanager
+def caching(cache: GraphCache | None) -> Iterator[None]:
+    """Lets graph loads in this context reuse and fill `cache`, or none if it is None."""
+    token = _cache.set(cache)
+    try:
+        yield
+    finally:
+        _cache.reset(token)
+
+
+# A model that reads the clock, randomness or TLC registers can explore differently on
+# every run, so each check keeps its own TLC run.
+_RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
+                      rb"|TLCGet|TLCSet|JavaTime|IOExec|IOEnv)\b")
+
+
+# Each check reads the models again. Only the work on a text that it has seen is saved.
+@lru_cache(maxsize=1024)
+def _digest(text: bytes) -> str | None:
+    """Returns None for TLA+ text that uses runtime operators."""
+    return None if _RUNTIME.search(text) else sha256(text).hexdigest()
+
+
+@lru_cache
+def _plain(library: Path) -> bool:
+    """
+    Whether Java reaches a copy of the directory the same way as the original. It splits
+    the library path at the path separator and decodes it with the locale.
+    """
+    return all(path.isascii() and os.pathsep not in path for path in (str(library), str(library.resolve())))
+
+
+def _sources(library: Path, copy: Path | None = None) -> Sources | None:
+    """
+    Returns the name and digest of each module in `library`, and writes the same text to
+    `copy` if given. Returns None if TLC could load something there that a digest cannot
+    pin: a Java override of a module operator, which can read anything at run time, a
+    module whose name differs only in letter case, a link, which TLC follows to another
+    place, or a module that uses runtime operators.
+
+    Raises
+        OSError: a directory or a module cannot be read or written.
+    """
+    sources = []
+    with os.scandir(library) as entries:
+        found = sorted(entries, key=attrgetter("name"))
+    for entry in found:
+        suffix = os.path.splitext(entry.name)[1]
+        if suffix.lower() not in (".tla", ".class") or not entry.is_file():
+            continue
+        if suffix != ".tla" or entry.is_symlink():
+            return None
+        with open(entry, "rb", buffering=0) as file:
+            content = file.read()
+        digest = _digest(content)
+        if digest is None:
+            return None
+        if copy is not None:
+            (copy / entry.name).write_bytes(content)
+        sources.append((entry.name, digest))
+    return tuple(sources)
+
+
+def identify(
+    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+) -> Key | None:
+    """
+    Names the graph that TLC would build now. Returns None when the graph may differ
+    between runs or its inputs cannot be read, so the caller runs TLC as if there were no
+    cache and reports any error the same way.
+    """
+    library = module.absolute().parent
+    shape = settings.init, settings.next, settings.constants
+    tools = _tools.toolchain()
+    if tools is None or not _plain(library) or not _digest(" ".join((*shape, *fields, *rules)).encode()):
+        return None
+    try:
+        sources = _sources(library)
+    except OSError:
+        return None
+    # The requested name, not the target of a link, so SANY still checks the module name.
+    return sources and Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
+
+
+def load(
+    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+    *, timeout: float = 30,
+) -> Graph:
+    """
+    Returns the state graph of the module. Inside `caching`, TLC runs only if neither this
+    session nor its store holds the graph of the current inputs.
+
+    Raises
+        ToolError: the graph cannot be built, or a module changed while TLC ran.
+    """
+    if module.suffix != ".tla" or not module.is_file():
+        raise ToolError(f"Cannot find TLA+ module {module}")
+    cache = _cache.get()
+    key = None if cache is None else identify(module, settings, fields, rules)
+    if key is None:
+        return _graph.build(module, settings, fields, rules, timeout=timeout)
+    if (graph := cache.get(key)) is not None:
+        return graph
+    store = cache.store
+    if store is None:
+        return _build_shared(cache, key, module, settings, timeout)
+    graph = _restore(store, key)
+    if graph is None:
+        # SANY and TLC can take `timeout` seconds each.
+        with store.turn(key, 2 * timeout) as waited:
+            graph = _restore(store, key)
+            if graph is None and not waited:
+                return _build_shared(cache, key, module, settings, timeout)
+    # The files can change while this process waits.
+    if graph is None or identify(module, settings, fields, rules) != key:
+        return _build_shared(cache, key, module, settings, timeout)
+    cache.put(key, graph)
+    return graph
+
+
+def _restore(store: Store, key: Key) -> Graph | None:
+    dump = store.read(key)
+    try:
+        return dump and _graph.decode(dump, key.fields, key.rules)
+    except ToolError:
+        return None
+
+
+def _build_shared(
+    cache: GraphCache, key: Key, module: Path, settings: TraceConfig, timeout: float,
+) -> Graph:
+    """
+    Runs SANY and TLC on a copy of the module's directory, so that the graph comes from
+    exactly the copied text, and keeps the graph for later checks. The tools run in place if
+    the directory now holds something that a copy cannot reproduce.
+
+    Raises
+        ToolError: the graph cannot be built, or TLC read a module that changed in the
+            directory, or a standard module that the directory now overrides.
+    """
+    source = module.absolute().parent.resolve()
+    before = _tlc._snapshot(module)
+    with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
+        library, work = Path(directory, "model"), Path(directory, "work")
+        try:
+            library.mkdir()
+            work.mkdir()
+            copied = _sources(source, library)
+        except OSError:
+            copied = None
+        if copied is None:
+            return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
+        parsed = module.name, copied, key.tools
+        try:
+            dump = _graph.export(library / module.name, settings, key.fields, key.rules, work,
+                                 timeout=timeout, names=cache.names.get(parsed))
+        except ToolError as exc:
+            raise _relocated(exc, library, source) from exc
+    _confirm(module, source, before, dump.search, copied)
+    graph = _graph.decode(dump, key.fields, key.rules)
+    # The graph belongs to the text that TLC read and to the tools that ran.
+    if _tools.toolchain() == key.tools:
+        cache.names[parsed] = dump.variables
+        if copied == key.sources:
+            cache.put(key, graph)
+            if cache.store is not None:
+                cache.store.write(key, dump)
+    return graph
+
+
+def _confirm(
+    module: Path, source: Path, before: dict[Path, int], search: Search, copied: Sources,
+) -> None:
+    """
+    Holds a build from a copy to the checks that a build in place gets: every module that
+    TLC read keeps its revision and text, and no module appears that TLC would have read
+    instead.
+
+    Raises
+        ToolError: the directory moved, or such a module changed, vanished or appeared.
+    """
+    if module.absolute().parent.resolve() != source:
+        raise ToolError(f"TLA+ module directory changed during verification: {source}")
+    digests = dict(copied)
+    read = {module.name, *search.dependencies}
+    for name in sorted(search.modules - {"PytestTrace"}):
+        path = source / f"{name}.tla"
+        if path.name not in read:
+            # TLC took a standard module from the jar. A sibling of that name would win now.
+            if path.exists():
+                raise ToolError(f"Unexpected imported module: {path}")
+            continue
+        try:
+            content = path.read_bytes()
+            changed = path.stat().st_ctime_ns != before.get(path)
+        except OSError as exc:
+            raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
+        if changed or sha256(content).hexdigest() != digests.get(path.name):
+            raise ToolError(f"Imported module changed during verification: {path}")
+
+
+def _relocated(exc: ToolError, copy: Path, source: Path) -> ToolError:
+    """Returns the error with the model's own directory in place of the deleted copy."""
+    def fix(text: str) -> str:
+        for name in {str(copy), str(copy.resolve())}:
+            text = text.replace(name, str(source))
+        return text
+
+    return type(exc)(fix(str(exc)), transcript=fix(exc.transcript))

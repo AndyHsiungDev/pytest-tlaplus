@@ -2,16 +2,16 @@
 
 import os
 import pickle
+import shlex
 import shutil
 from collections import Counter
 
 import pytest
 
 from examples.test_decision_audit import approval
-from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _graph, _tools
-from pytest_tlaplus._graph import GraphCache, caching
+from pytest_tlaplus import Contract, ToolError, TraceMismatch, _diagnostics, _tlc, _tools
 from pytest_tlaplus._recorder import Recording
-from pytest_tlaplus import _tlc
+from pytest_tlaplus._reuse import GraphCache, caching, identify
 from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
 from tests.gate import gate
@@ -74,8 +74,9 @@ def test_ban(tla):
     tla.observe(visits=1, banned=True)
 """)
     result.assert_outcomes(passed=4)
-    # One graph per projection, however many contract objects name it.
-    assert launches == {"tlc": 2, "export_declarations": 2}
+    # One graph per projection, however many contract objects name it. SANY parses the
+    # module once for both.
+    assert launches == {"tlc": 2, "export_declarations": 1}
 
 
 def test_edited_and_broken_models_are_checked_again(pytester, launches):
@@ -200,10 +201,10 @@ def test_outer(tla, pytester):
 def test_runtime_operators_and_argument_files_are_not_cached(tmp_path, monkeypatch):
     contract = gate(tmp_path)
     settings = contract._settings
-    assert _graph._identity(contract.module, settings, ["visits"], [], 30) is not None
-    assert _graph._identity(contract.module, settings, ("visits", "JavaTime"), (), 30) is None
+    assert identify(contract.module, settings, ["visits"], []) is not None
+    assert identify(contract.module, settings, ("visits", "JavaTime"), ()) is None
     monkeypatch.setenv("JDK_JAVA_OPTIONS", "@options.txt")
-    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
+    assert identify(contract.module, settings, ("visits",), ()) is None
 
 
 def test_relative_path_entries_skip_reuse_and_a_versioned_java_home_does_not(tmp_path, monkeypatch):
@@ -211,10 +212,9 @@ def test_relative_path_entries_skip_reuse_and_a_versioned_java_home_does_not(tmp
     settings = contract._settings
     path = os.environ["PATH"]
     monkeypatch.setenv("JAVA_HOME", str(tmp_path / "openjdk@23"))
-    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is not None
+    assert identify(contract.module, settings, ("visits",), ()) is not None
     monkeypatch.setenv("PATH", "../bin" + os.pathsep + path)
-    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is None
-    assert _tools._prompt_exit(30) == ()
+    assert identify(contract.module, settings, ("visits",), ()) is None
 
 
 def test_a_graph_comes_from_the_modules_as_they_were_when_the_build_began(tmp_path, monkeypatch):
@@ -246,12 +246,23 @@ def test_a_graph_comes_from_the_modules_as_they_were_when_the_build_began(tmp_pa
     assert module.read_text() == original
 
 
-def test_the_exit_option_is_probed_again_when_launch_settings_change(monkeypatch):
-    supported = _tools._prompt_exit(30)
-    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
-    assert _tools._prompt_exit(30) == ()
-    monkeypatch.delenv("JAVA_TOOL_OPTIONS")
-    assert _tools._prompt_exit(30) == supported
+def test_a_jvm_that_does_not_know_the_exit_option_still_checks(tmp_path, monkeypatch):
+    contract = gate(tmp_path)
+    java = tmp_path / "bin" / "java"
+    java.parent.mkdir()
+    java.write_text(f"""#!/bin/sh
+for option in "$@"; do
+    case $option in
+        {_tools.PROMPT_EXIT}) echo "Unrecognized VM option '${{option#-XX:}}'"; exit 1 ;;
+    esac
+done
+exec {shlex.quote(shutil.which("java"))} "$@"
+""")
+    java.chmod(0o755)
+    monkeypatch.setenv("PATH", str(java.parent) + os.pathsep + os.environ["PATH"])
+    contract.check([{"visits": 0}, {"visits": 1}])
+    with pytest.raises(TraceMismatch):
+        contract.check([{"visits": 0}, {"visits": 2}])
 
 
 def test_a_mismatch_with_a_shared_graph_can_be_pickled(tmp_path):
@@ -278,11 +289,9 @@ def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):
     free = tmp_path / "Free.cfg"
     free.write_text(contract.config.read_text() + "CHECK_DEADLOCK FALSE\n")
     standalone(contract.module, free)
-    exit_option = _tools._prompt_exit(30)
-    assert [(operation, "-XX:TieredStopAtLevel=1" in arguments,
-             all(option in arguments for option in exit_option) if operation == "TLC" else None)
+    assert [(operation, "-XX:TieredStopAtLevel=1" in arguments, _tools.PROMPT_EXIT in arguments)
             for operation, arguments in calls] == [
-        ("SANY variable discovery", True, None), ("TLC", True, True), ("TLC", False, True),
+        ("SANY variable discovery", True, False), ("TLC", True, True), ("TLC", False, True),
     ]
 
 
@@ -353,6 +362,7 @@ Next == n < 2 /\ n' = n + 1 /\ items' = items \cup {n}
         again = bag._match(rows, labels=None, monitor=None)
     assert again.graph is result.graph
     assert _snapshot(result.graph) == shared
+
 
 def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
     contract = gate(tmp_path)
@@ -446,7 +456,7 @@ def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, nam
     folder = tmp_path / name
     folder.mkdir()
     contract = gate(folder)
-    assert _graph._identity(contract.module, contract._settings, ("visits",), (), 30) is None
+    assert identify(contract.module, contract._settings, ("visits",), ()) is None
 
 
 @pytest.mark.parametrize(("options", "stated"), [
@@ -460,7 +470,7 @@ def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, nam
 ])
 def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
-    assert _tools.reproducible_launch() is stated
+    assert (_tools.toolchain() is not None) is stated
 
 
 def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monkeypatch):
@@ -468,7 +478,6 @@ def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monk
     contract = gate(tmp_path / "model")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xlog:gc:file=gc.log")
-    _tools._supported.clear()
     contract.check([{"visits": 0}, {"visits": 1}])
     assert not (tmp_path / "gc.log").exists()
 

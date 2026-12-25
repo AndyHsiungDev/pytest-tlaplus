@@ -1,16 +1,11 @@
 """Extract complete finite state graphs annotated by TLC."""
 
 import json
-import os
 import re
-import threading
-from collections import OrderedDict, defaultdict
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections import defaultdict
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
-from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -147,8 +142,7 @@ def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
 
 
 def view_source(
-    module: Path, settings: TraceConfig, variables: tuple[str, ...], fields: tuple[str, ...],
-    rules: tuple[str, ...],
+    module: Path, variables: tuple[str, ...], fields: tuple[str, ...], rules: tuple[str, ...],
 ) -> str:
     # TLC uses VIEW for fingerprinting. Omitting any variable could merge states.
     expressions = ", ".join((*variables, *fields, *rules))
@@ -261,19 +255,31 @@ def _reachable(graph: Graph, excluded: set[str]) -> tuple[set[str], int]:
     return seen, depth
 
 
+class Dump(NamedTuple):
+    """A state graph as TLC printed it, with the variables behind its labels."""
+
+    variables: tuple[str, ...]
+    search: Search
+    text: str
+
+
 _NODE = re.compile(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?')
 _EDGE = re.compile(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];')
 
 
-def _decode(
-    search: Search, lines: list[str], names: tuple[str, ...], projection: Projection,
-    rules: tuple[str, ...],
-) -> Graph:
+def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph:
+    """
+    Reads a dump whose view holds the variables, `fields` and `rules`.
+
+    Raises
+        ToolError: the dump is incomplete or contradicts itself or the search summary.
+    """
+    search, lines = dump.search, dump.text.splitlines()
     if not search.initial or lines[:1] != ["strict digraph DiskGraph {"] or lines[-2:] != ["}", "}"]:
         raise ToolError("Incomplete TLC graph or no initial states")
     nodes, initial = {}, set()
     edges = defaultdict(list)
-    read = _node_reader(names, projection, rules)
+    read = _node_reader(dump.variables, Projection(fields), rules)
     for line in lines:
         if edge := _EDGE.fullmatch(line):
             source, target, action = edge.groups()
@@ -304,138 +310,33 @@ def _decode(
     return graph
 
 
-# A model that reads the clock, randomness or TLC registers can explore differently on
-# every run, so each check keeps its own TLC run.
-_RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
-                      rb"|TLCGet|TLCSet|JavaTime|IOExec|IOEnv)\b")
-
-
-class GraphCache:
-    """
-    Graphs that one pytest session has built, keyed by every input that shapes them.
-    The least recently used graph goes first once `capacity` is reached.
-    """
-
-    def __init__(self, capacity: int = 16):
-        self.capacity = capacity
-        self._graphs: OrderedDict[tuple, Graph] = OrderedDict()
-        self._lock = threading.Lock()
-
-    def get(self, key: tuple) -> Graph | None:
-        with self._lock:
-            graph = self._graphs.get(key)
-            if graph is not None:
-                self._graphs.move_to_end(key)
-            return graph
-
-    def put(self, key: tuple, graph: Graph) -> None:
-        with self._lock:
-            self._graphs[key] = graph
-            self._graphs.move_to_end(key)
-            while len(self._graphs) > self.capacity:
-                self._graphs.popitem(last=False)
-
-
-_cache = ContextVar[GraphCache | None]("graph_cache", default=None)
-
-
-@contextmanager
-def caching(cache: GraphCache | None) -> Iterator[None]:
-    """Lets graph loads in this context reuse and fill `cache`, or none if it is None."""
-    token = _cache.set(cache)
-    try:
-        yield
-    finally:
-        _cache.reset(token)
-
-
-def _revision(path: Path) -> tuple:
-    stat = path.stat()
-    return str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
-def _identity(
+def export(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
-    timeout: float,
-) -> tuple | None:
+    work: Path, *, timeout: float, revisions: dict[Path, int] | None = None,
+    names: tuple[str, ...] | None = None,
+) -> Dump:
     """
-    Names the graph that TLC would build now. Returns None when the graph may differ
-    between runs or its inputs cannot be read, so the caller runs TLC as if there were no
-    cache and reports any error the same way.
-    """
-    fields, rules = tuple(fields), tuple(rules)
-    expressions = " ".join((*fields, *rules, settings.init, settings.next, settings.constants))
-    launch = _tools.launch_settings()
-    java = _tools.java_executable()
-    if java is None or _RUNTIME.search(expressions.encode()) or not _tools.reproducible_launch():
-        return None
-    try:
-        jar = Path(_tools.jar())
-        library = module.absolute().parent.resolve()
-        sources = _sources(library)
-        tools = (_revision(jar), _revision(Path(java).resolve()))
-    except (OSError, ToolError):
-        return None
-    # Java splits the library path at the path separator and decodes it with the locale.
-    # Only a plain path reaches it the same way from a copy as from the original.
-    if sources is None or os.pathsep in str(library) or not str(library).isascii():
-        return None
-    # The requested name, not the target of a link, so SANY still checks the module name.
-    return library / module.name, sources, (settings, fields, rules, timeout, tools, launch)
-
-
-def _sources(library: Path, copy: Path | None = None) -> tuple[tuple[str, str], ...] | None:
-    """
-    Returns the name and digest of each module in `library`, and writes the same text to
-    `copy` if given. Returns None if TLC could load something there that a digest cannot
-    pin: a Java override of a module operator, which can read anything at run time, a
-    module whose name differs only in letter case, a link, which TLC follows to another
-    place, or a module that uses runtime operators.
+    Runs TLC in the empty directory `work`, after SANY unless `names` already lists the
+    state variables.
 
     Raises
-        OSError: a directory or a module cannot be read or written.
+        ToolError: SANY or TLC gives no complete answer, or a module changed while TLC ran.
     """
-    sources = []
-    for path in sorted(library.iterdir()):
-        suffix = path.suffix.lower()
-        if suffix not in (".tla", ".class") or not path.is_file():
-            continue
-        if path.suffix != ".tla" or path.is_symlink():
-            return None
-        content = path.read_bytes()
-        if _RUNTIME.search(content):
-            return None
-        if copy is not None:
-            (copy / path.name).write_bytes(content)
-        sources.append((path.name, sha256(content).hexdigest()))
-    return tuple(sources)
+    names = names or variables(module, timeout=timeout)
+    try:
+        (work / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
+        (work / "PytestTrace.cfg").write_text(
+            f"INIT {settings.init}\nNEXT {settings.next}\nVIEW PTview\n{settings.constants}"
+        )
+        search = _tlc._run(module, work, "PytestTrace", None,
+                           "-view", "-dump", "dot,actionlabels", "graph.dot",
+                           timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
+        return Dump(names, search, (work / "graph.dot").read_text())
+    except (OSError, UnicodeError) as exc:
+        raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
 
 
-def load(
-    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
-    *, timeout: float = 30,
-) -> Graph:
-    if module.suffix != ".tla" or not module.is_file():
-        raise ToolError(f"Cannot find TLA+ module {module}")
-    cache = _cache.get()
-    key = None if cache is None else _identity(module, settings, fields, rules, timeout)
-    if key is None:
-        return _build(module, settings, fields, rules, timeout=timeout)
-    if (graph := cache.get(key)) is not None:
-        return graph
-    built = _build_copy(module, settings, fields, rules, timeout=timeout)
-    if built is None:
-        return _build(module, settings, fields, rules, timeout=timeout)
-    graph, copied = built
-    # TLC read only the copied modules, so the graph belongs to the key that names them, as
-    # long as the tools and options stayed the same.
-    again = _identity(module, settings, fields, rules, timeout)
-    if copied == key[1] and again is not None and again[2] == key[2]:
-        cache.put(key, graph)
-    return graph
-
-
-def _build(
+def build(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
     *, timeout: float,
 ) -> Graph:
@@ -447,105 +348,9 @@ def _build(
     """
     revisions = _tlc._snapshot(module)
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
-        graph, _ = _search(module, settings, fields, rules, Path(directory),
-                           timeout=timeout, revisions=revisions)
-    return graph
-
-
-def _build_copy(
-    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
-    *, timeout: float,
-) -> tuple[Graph, tuple[tuple[str, str], ...]] | None:
-    """
-    Runs SANY and TLC on a copy of the module's directory, so that the graph comes from
-    exactly the copied text, and returns it with the name and digest of each copied module.
-    Returns None if the directory holds something a copy cannot reproduce.
-
-    Raises
-        ToolError: the graph cannot be built, or TLC read a module that changed in the
-            directory, or a standard module that the directory now overrides.
-    """
-    source = module.absolute().parent.resolve()
-    before = _tlc._snapshot(module)
-    with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
-        library, work = Path(directory, "model"), Path(directory, "work")
-        try:
-            library.mkdir()
-            work.mkdir()
-            copied = _sources(source, library)
-        except OSError:
-            return None
-        if copied is None:
-            return None
-        try:
-            graph, search = _search(library / module.name, settings, fields, rules, work,
-                                    timeout=timeout)
-        except ToolError as exc:
-            raise _relocated(exc, library, source) from exc
-    _confirm(module, source, before, search, copied)
-    return graph, copied
-
-
-def _search(
-    module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
-    work: Path, *, timeout: float, revisions: dict[Path, int] | None = None,
-) -> tuple[Graph, Search]:
-    projection = Projection(fields)
-    names = variables(module, timeout=timeout)
-    try:
-        (work / "PytestTrace.tla").write_text(view_source(module, settings, names, fields, rules))
-        (work / "PytestTrace.cfg").write_text(
-            f"INIT {settings.init}\nNEXT {settings.next}\nVIEW PTview\n{settings.constants}"
-        )
-        search = _tlc._run(module, work, "PytestTrace", None,
-                           "-view", "-dump", "dot,actionlabels", "graph.dot",
-                           timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
-        lines = (work / "graph.dot").read_text().splitlines()
-    except (OSError, UnicodeError) as exc:
-        raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
-    return _decode(search, lines, names, projection, rules), search
-
-
-def _confirm(
-    module: Path, source: Path, before: dict[Path, int], search: Search,
-    copied: tuple[tuple[str, str], ...],
-) -> None:
-    """
-    Holds a build from a copy to the checks that a build in place gets: every module that
-    TLC read keeps its revision and text, and no module appears that TLC would have read
-    instead.
-
-    Raises
-        ToolError: the directory moved, or such a module changed, vanished or appeared.
-    """
-    if module.absolute().parent.resolve() != source:
-        raise ToolError(f"TLA+ module directory changed during verification: {source}")
-    digests = dict(copied)
-    read = {module.name, *search.dependencies}
-    for name in sorted(search.modules - {"PytestTrace"}):
-        path = source / f"{name}.tla"
-        if path.name not in read:
-            # TLC took a standard module from the jar. A sibling of that name would win now.
-            if path.exists():
-                raise ToolError(f"Unexpected imported module: {path}")
-            continue
-        try:
-            content = path.read_bytes()
-            changed = path.stat().st_ctime_ns != before.get(path)
-        except OSError as exc:
-            raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
-        if changed or sha256(content).hexdigest() != digests.get(path.name):
-            raise ToolError(f"Imported module changed during verification: {path}")
-
-
-def _relocated(exc: ToolError, copy: Path, source: Path) -> ToolError:
-    """Returns the error with the model's own directory in place of the deleted copy."""
-    def fix(text: str) -> str:
-        for name in {str(copy), str(copy.resolve())}:
-            text = text.replace(name, str(source))
-        return text
-
-    return type(exc)(fix(str(exc)), transcript=fix(exc.transcript))
+        dump = export(module, settings, fields, rules, Path(directory),
+                      timeout=timeout, revisions=revisions)
+    return decode(dump, fields, rules)
 
 
 def permitted(graph: Graph, required: frozenset[str]) -> Graph:
