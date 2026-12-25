@@ -167,8 +167,8 @@ def export_declarations(module: Path, *, timeout: float) -> str:
     library = module.absolute().parent
     with TemporaryDirectory(prefix="pytest-tlaplus-sany-") as directory:
         work = Path(directory)
-        result = java("-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", str(library), module.name,
-                      work=work, timeout=timeout, operation="SANY variable discovery",
+        result = java(*QUICK, "-cp", jar(), "tla2sany.xml.XMLExporter", "-o", "-I", str(library),
+                      module.name, work=work, timeout=timeout, operation="SANY variable discovery",
                       stderr=subprocess.PIPE)
         if not result.returncode:
             return result.stdout
@@ -178,6 +178,10 @@ def export_declarations(module: Path, *, timeout: float) -> str:
                     transcript=(result.stderr or "") + result.stdout)
 
 
+# A short run finishes sooner with only the C1 compiler, and concurrent xdist workers stop
+# competing for C2 compiler threads. Long state searches still need C2.
+QUICK = ("-XX:TieredStopAtLevel=1",)
+
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
 # HotSpot waits at least 300 ms for such threads unless told otherwise. JVMs without the
 # option ignore it.
@@ -186,17 +190,18 @@ _PROMPT_EXIT = ("-XX:+IgnoreUnrecognizedVMOptions", "-XX:UserThreadWaitAttemptsA
 
 def tlc(
     name: str, *options: str, library: Path, work: Path, timeout: float, workers: int = 1,
+    jvm: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess, timing.Timing | None]:
     """
-    Runs TLC on the module `name` in `work`. The timing is None unless a caller measures
-    this context and the process reported every boundary.
+    Runs TLC on the module `name` in `work`, with the extra JVM options `jvm`. The timing is
+    None unless a caller measures this context and the process reported every boundary.
 
     Raises
         MissingTool: the jar or Java is absent.
         ToolError: the module does not parse, or another TLC version answered.
     """
-    arguments = ("-XX:+UseParallelGC", *_PROMPT_EXIT, f"-DTLA-Library={library}", "-cp", jar(),
-                 "tlc2.TLC", "-workers", str(workers), *options, name)
+    arguments = ("-XX:+UseParallelGC", *_PROMPT_EXIT, *jvm, f"-DTLA-Library={library}",
+                 "-cp", jar(), "tlc2.TLC", "-workers", str(workers), *options, name)
     measurement = None
     if timing._runs.get() is None:
         result = java(*arguments, work=work, timeout=timeout, operation="TLC")

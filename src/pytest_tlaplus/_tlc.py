@@ -153,13 +153,13 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, timeout: float = 30, workers: int = 1,
-    revisions: dict[Path, int] | None = None,
+    revisions: dict[Path, int] | None = None, jvm: tuple[str, ...] = (),
 ) -> Search:
     if revisions is None:
         revisions = _snapshot(module)
     result, measurement = _tools.tlc(
         name, *([] if standalone else ["-deadlock"]), *options,
-        library=module.absolute().parent, work=work, timeout=timeout, workers=workers,
+        library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
     dependencies = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:

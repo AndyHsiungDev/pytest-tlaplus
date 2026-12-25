@@ -353,7 +353,7 @@ def _build(
             )
             search = _tlc._run(module, work, "PytestTrace", None,
                                "-view", "-dump", "dot,actionlabels", "graph.dot",
-                               timeout=timeout, revisions=revisions)
+                               timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
             lines = (work / "graph.dot").read_text().splitlines()
         except (OSError, UnicodeError) as exc:
             raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
