@@ -85,8 +85,8 @@ tests also run TLC each time when:
   `RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or a similar operator, because the
   graph can differ between runs
 - the model extends `Randomization` or `Toolbox`, for the same reason
-- the model directory holds a `.class` file, because Java code that replaces an
-  operator can read anything at run time
+- the model directory holds a `.class` file or a `tlc2` folder, because Java code
+  that replaces an operator can read anything at run time
 - there is a `CommunityModules.jar` next to `tla2tools.jar`, because TLC loads such
   overrides from it. Keep `tla2tools.jar` in a directory of its own to reuse graphs
 - `tla2tools.jar` is not exactly the released file of TLA+ tools 1.7.4

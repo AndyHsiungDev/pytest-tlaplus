@@ -85,7 +85,10 @@ _RUNTIME = re.compile(rb"RandomElement|RandomSubset|RandomSetOfSubsets|TLCGet|TL
 # The standard modules that hold no other operator of that kind. TLC tells which modules it
 # took from its jar. One that is not listed here can differ on every run, as Randomization does.
 _STANDARD = {"Bags", "FiniteSets", "Integers", "Naturals", "RealTime", "Reals", "Sequences", "TLC"}
-_LOADABLE = re.compile(r"(?i).*\.(tla|class)")
+# Java code can replace operators. TLC looks for it in the model's directory, in a class named
+# like a module and in this index.
+_OVERRIDES = "tlc2/overrides/TLCOverrides.class"
+_LOADABLE = re.compile(r"(?i).*\.(tla|class)|tlc2")
 # How often a check looks at its inputs before it gives up on a kept graph. Other files next to
 # them can come and go all the time, and another look is much shorter than a TLC run.
 _LOOKS = 10
@@ -254,7 +257,7 @@ def _confirm(module: Path, source: Path, copied: Watch, search: Search) -> None:
     read = {module.name, *search.dependencies}
     # TLC took these from its jar. A sibling of the same name would win now.
     standard = {f"{name}.tla" for name in search.standard}
-    overrides = {str(Path(name).with_suffix(".class")) for name in read | standard}
+    overrides = {str(Path(name).with_suffix(".class")) for name in read | standard} | {_OVERRIDES}
     for name in sorted(standard | overrides):
         path = source / name
         if path.exists():

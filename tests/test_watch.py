@@ -49,6 +49,7 @@ def at_every_moment(look, change):
     ({"tla2tools.jar": MODIFIED}, {"CommunityModules.jar": b""}),
     ({"tla2tools.jar": MODIFIED}, {"early/java": b""}),
     ({"CommunityModules.jar": b""}, {"model/Gate.class": b""}),
+    ({"CommunityModules.jar": b""}, {"model/tlc2": b""}),
     ({"CommunityModules.jar": b"", "model/A.tla": ONE}, {"model/A.tla": TEN}),
     ({"model/A.tla": ONE, "model/B.tla": TEN}, {"model/A.tla": TEN, "model/B.tla": ONE}),
 ], ids=lambda files: " and ".join(files) or "nothing")

@@ -4,6 +4,7 @@ import os
 import pickle
 import shlex
 import shutil
+import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -401,6 +402,7 @@ def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
     ("disappears", "Cannot read imported module"),
     ("shadows a standard module", "Unexpected imported module"),
     ("gets a Java override", "Unexpected Java override"),
+    ("gets an index of Java overrides", "Unexpected Java override"),
 ])
 def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeypatch, event, message):
     module = tmp_path / "Public.tla"
@@ -417,6 +419,7 @@ def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeyp
             "disappears": imported.unlink,
             "shadows a standard module": lambda: (tmp_path / "Naturals.tla").write_text("broken"),
             "gets a Java override": (tmp_path / "Approval.class").touch,
+            "gets an index of Java overrides": lambda: put(tmp_path / "tlc2/overrides/TLCOverrides.class"),
         }[event]
         wrap_tlc(monkeypatch, after=lambda result, work: move())
     with caching(GraphCache()), pytest.raises(ToolError, match=message):
@@ -536,6 +539,7 @@ def reusable(contract):
 
 
 def put(path, text=""):
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
 
 
@@ -677,6 +681,35 @@ def test_files_and_tools_that_change_together_are_not_mixed(tmp_path, monkeypatc
 def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
     monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
     assert (_tools.toolchain(Watch()) is not None) is stated
+
+
+@pytest.mark.skipif(shutil.which("javac") is None, reason="No Java compiler")
+def test_a_reusable_check_uses_operators_that_java_replaces(tmp_path):
+    module = tmp_path / "Counter.tla"
+    module.write_text(r"""---- MODULE Counter ----
+EXTENDS Naturals
+VARIABLE n
+Limit == 2
+Init == n = 0
+Next == n < Limit /\ n' = n + 1
+====
+""")
+    counter, rows = Contract(module, ("n",)), [{"n": n} for n in range(3)]
+    source = tmp_path / "TLCOverrides.java"
+    source.write_text("""package tlc2.overrides;
+import tlc2.value.impl.*;
+public class TLCOverrides implements ITLCOverrides {
+    @TLAPlusOperator(identifier = "Limit", module = "Counter", warn = false)
+    public static Value limit() { return IntValue.gen(1); }
+    public Class[] get() { return new Class[] {TLCOverrides.class}; }
+}
+""")
+    with caching(GraphCache()):
+        counter.check(rows)
+        # This is where the package of the class ends up, next to the model.
+        subprocess.run(["javac", "-cp", _tools.jar(), "-d", tmp_path, source], check=True)
+        with pytest.raises(TraceMismatch):
+            counter.check(rows)
 
 
 def test_a_copy_of_the_model_never_overwrites_a_file(tmp_path):
