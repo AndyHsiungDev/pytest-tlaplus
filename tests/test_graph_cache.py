@@ -488,6 +488,17 @@ def test_a_module_that_vanishes_before_the_build_is_a_tool_error(tmp_path, monke
         contract.check([{"visits": 0}, {"visits": 1}])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The whole path would be too long")
+def test_a_module_name_too_long_for_a_class_file_can_be_checked(tmp_path):
+    contract, name = gate(tmp_path), "G" * 250
+    module = tmp_path / f"{name}.tla"
+    module.write_text(contract.module.read_text().replace("MODULE Gate", f"MODULE {name}"))
+    contract = Contract(module, ("visits",), config=contract.config)
+    contract.check(visits(0, 1))
+    with caching(GraphCache()):
+        contract.check(visits(0, 1))
+
+
 def test_a_linked_module_is_checked_under_its_own_name(tmp_path):
     contract = gate(tmp_path)
     alias = tmp_path / "Alias.tla"

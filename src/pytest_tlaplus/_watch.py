@@ -7,7 +7,8 @@ Revision = tuple[int, ...]
 
 
 def _revision(found: os.stat_result) -> Revision:
-    # On Windows, this is another time for an open file than for its path.
+    # On Windows, this is another time for an open file than for its path, so it cannot help
+    # there.
     changed = 0 if os.name == "nt" else found.st_ctime_ns
     return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, changed
 
@@ -16,7 +17,8 @@ def revision(path: str | os.PathLike) -> Revision:
     """
     Identifies the state of a file, or of the names in a folder. Every change that the clock
     of the file system can tell apart leads to another revision, even one that restores an
-    earlier state.
+    earlier state. On Windows, a file that keeps its size and gets its old time back is an
+    exception.
     """
     return _revision(os.stat(path))
 

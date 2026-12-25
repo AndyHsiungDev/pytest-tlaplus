@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from . import _tools, timing
 from ._config import TraceConfig
 from ._tools import ToolError
-from ._watch import Revision, revision
+from ._watch import Revision, read, revision
 
 
 def _snapshot(module: Path) -> dict[Path, Revision]:
@@ -196,7 +196,7 @@ def _dependencies(output, module, work, name, siblings):
         if path not in siblings:
             raise ToolError(f"Unexpected imported module: {path}")
         try:
-            content = path.read_bytes()
+            content, _ = read(path)
             if revision(path) != siblings[path]:
                 raise ToolError(f"Imported module changed during verification: {path}")
         except OSError as exc:

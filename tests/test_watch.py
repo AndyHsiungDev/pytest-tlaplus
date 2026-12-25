@@ -2,7 +2,6 @@
 
 import os
 import sys
-import threading
 from hashlib import sha256
 from itertools import count
 from pathlib import Path
@@ -10,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from pytest_tlaplus import _tools, _watch
-from tests.gate import gate, key
+from tests.gate import gate, key, raised
 
 # Each pair differs in size, so that a coarse file clock cannot hide a change.
 RELEASED, MODIFIED = b"released", b"modified by somebody"
@@ -20,7 +19,8 @@ ONE, TEN = b"1", b"10"
 def at_every_moment(look, change):
     """
     Yields what `look` returns with `change` right before one of its calls into the
-    operating system, for each of these calls.
+    operating system, for each of these calls. Python does not report the steps through the
+    entries of a folder, so no change happens between them.
     """
     for moment in count():
         calls = count()
@@ -151,6 +151,29 @@ def test_an_upgrade_during_a_look_does_not_mix_two_installations(tmp_path, monke
         (old / "CommunityModules.jar").touch()
 
 
+def test_java_and_the_jar_belong_to_one_installation(tmp_path, monkeypatch):
+    monkeypatch.setattr(_tools, "_RELEASE", sha256(RELEASED).hexdigest())
+    model, old, new, link = (tmp_path / name for name in ("model", "1", "2", "current"))
+    model.mkdir()
+    contract = gate(model)
+    for folder, jar in ((old, RELEASED), (new, MODIFIED)):
+        folder.mkdir()
+        write(folder, {"java": b"", "java.exe": b"", "tla2tools.jar": jar})
+    monkeypatch.setenv("TLA2TOOLS_JAR", str(link / "tla2tools.jar"))
+    monkeypatch.setenv("PATH", str(link))
+
+    def install(folder):
+        link.unlink(missing_ok=True)
+        link.symlink_to(folder)
+
+    install(old)
+    before = key(contract)
+    assert before is not None
+    for found in at_every_moment(lambda: key(contract), lambda: install(new)):
+        assert found in (before, None)
+        install(old)
+
+
 def test_bounds_that_take_turns_are_not_seen_together(tmp_path, monkeypatch):
     contract = gate(tmp_path)
     bounds = {tmp_path / "A.tla", tmp_path / "B.tla"}
@@ -206,16 +229,5 @@ def test_files_that_come_and_go_next_to_a_model_do_not_rule_out_reuse(tmp_path, 
 def test_a_pipe_does_not_hold_up_a_look(tmp_path):
     pipe = tmp_path / "Gate.tla"
     os.mkfifo(pipe)
-    refused = []
-
-    def look():
-        try:
-            _watch.read(pipe)
-        except OSError as exc:
-            refused.append(str(exc))
-
-    # A thread, so that a look that waits fails this test instead of stopping it.
-    thread = threading.Thread(target=look, daemon=True)
-    thread.start()
-    thread.join(10)
-    assert refused == [f"Not a regular file: {pipe}"]
+    error = raised(lambda: _watch.read(pipe), timeout=10)
+    assert isinstance(error, OSError) and str(error) == f"Not a regular file: {pipe}"

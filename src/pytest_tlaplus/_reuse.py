@@ -260,7 +260,8 @@ def _confirm(module: Path, source: Path, copied: Watch, search: Search) -> None:
     overrides = {str(Path(name).with_suffix(".class")) for name in read | standard} | {_OVERRIDES}
     for name in sorted(standard | overrides):
         path = source / name
-        if path.exists():
+        # A name that is too long for the file system is an error for Path.exists.
+        if os.path.exists(path):
             kind = "Java override" if name in overrides else "imported module"
             raise ToolError(f"Unexpected {kind}: {path}")
     for name in sorted(read):

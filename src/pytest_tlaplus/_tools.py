@@ -323,10 +323,12 @@ def toolchain(watch: Watch) -> tuple | None:
                 or not _released(path, watch.add(path))):
             return None
         # No revision shows which java comes first on PATH, or where links in the path of the
-        # jar lead. These looks are the last ones, so everything else is still watched.
+        # jar lead. So everything else is watched when java is looked up, and the links have
+        # to lead to the same place afterwards.
         java = shutil.which("java")
-        if java is None or jar() != path:
+        if java is None:
             return None
-        return watch.add(java), tuple(map(os.environ.get, _SETTINGS))
+        tools = watch.add(java), tuple(map(os.environ.get, _SETTINGS))
+        return tools if jar() == path else None
     except (OSError, ToolError):
         return None
