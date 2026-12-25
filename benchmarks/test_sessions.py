@@ -1,5 +1,6 @@
-"""Time whole pytest sessions. Each group holds a plain and a checked session of the same
-walks, so the table shows what the trace checks add."""
+"""Time whole pytest sessions. Each group runs the same walks without trace checks, with
+checks that have to build the model's graph first, and with checks that find the graph of an
+earlier session. The table shows what the checks add."""
 
 import os
 import re
@@ -28,17 +29,24 @@ def run(command: list[str], **options) -> None:
 
 @pytest.mark.parametrize("workers", ["0", "auto"], ids=["serial", "xdist"])
 @pytest.mark.parametrize("profile", ["medium", "large", "xlarge"])
-@pytest.mark.parametrize("kind", ["plain", "checked"])
-def test_session(benchmark, kind, profile, workers):
+@pytest.mark.parametrize("kind", ["plain", "first", "repeated"])
+def test_session(benchmark, tmp_path_factory, kind, profile, workers):
     benchmark.group = f"{WALKS} walks, {profile}, {'serial' if workers == '0' else 'xdist'}"
     plugins = ["-p", "xdist", "-n", workers] if workers != "0" else []
-    if kind == "checked":
+    if kind != "plain":
         plugins += ["-p", "pytest_tlaplus"]
-    command = [sys.executable, "-m", "pytest", "-q", *plugins,
-               f"test_{kind}.py", f"--profile={profile}", f"--walks={WALKS}"]
+    module = "test_plain.py" if kind == "plain" else "test_checked.py"
     # Only the plugins named here may load, whatever else is installed or set for this session.
     env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_")}
     options = dict(cwd=SUITE, env=dict(env, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"))
+    earlier = tmp_path_factory.mktemp("cache")
 
-    benchmark(run, command, **options)
-    benchmark.extra_info.update(measure(command, **options))
+    def session(execute):
+        cache = tmp_path_factory.mktemp("cache") if kind == "first" else earlier
+        return execute([sys.executable, "-m", "pytest", "-q", *plugins, module, f"--profile={profile}",
+                        f"--walks={WALKS}", "-o", f"cache_dir={cache}"], **options)
+
+    if kind == "repeated":
+        session(run)
+    benchmark(session, run)
+    benchmark.extra_info.update(session(measure))

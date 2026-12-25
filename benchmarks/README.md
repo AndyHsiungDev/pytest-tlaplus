@@ -6,7 +6,7 @@ runs on three sizes of the same model.
 
 | Benchmark | What it times |
 | --- | --- |
-| [`test_session`](test_sessions.py) | A whole pytest process with 300 tests, with and without trace checks, serial and with `-n auto` |
+| [`test_session`](test_sessions.py) | A whole pytest process with 300 tests, serial and with `-n auto` |
 | [`test_first_check`](test_checks.py) | One check that has to build the model's graph with SANY and TLC |
 | [`test_later_check`](test_checks.py) | One check in a session that already has the graph |
 
@@ -18,9 +18,16 @@ export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar  # TLA+ tools 1.7.4
 .venv/bin/python -m pytest benchmarks -k "large and not xlarge"
 ```
 
-Each table puts a checked session next to the same walks without checks and gives
-the ratio in brackets. Without `-k`, all three sizes take about three minutes. A
-session in which a walk fails or does not run fails its benchmark.
+Each session table has three rows, with the ratio to the fastest in brackets.
+
+| Row | Session |
+| --- | --- |
+| `plain` | The walks without trace checks |
+| `first` | Checked walks that find no graph on disk, so TLC runs once |
+| `repeated` | Checked walks that find the graph of an earlier session |
+
+Without `-k`, all three sizes take about three minutes. A session in which a walk fails
+or does not run fails its benchmark.
 
 Close other workloads first. For a steadier result add `--benchmark-min-rounds=20`.
 To see where a check spends its time, run

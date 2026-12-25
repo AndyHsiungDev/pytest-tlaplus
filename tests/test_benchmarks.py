@@ -12,7 +12,7 @@ SUITE = Path(__file__).parents[1] / "benchmarks/suite"
 
 @pytest.mark.parametrize("module", ["test_plain.py", "test_checked.py"])
 def test_every_walk_follows_the_model(module):
-    assert "5 passed" in run(SUITE, module, "--profile=small", "--walks=5")
+    assert "5 passed" in run(SUITE, module, "--profile=small", "--walks=5", "-p", "no:cacheprovider")
 
 
 def test_only_the_checked_walk_notices_an_order_approved_too_early(tmp_path):
