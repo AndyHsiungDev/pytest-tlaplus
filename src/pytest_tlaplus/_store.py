@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import mkstemp
 from typing import IO
 
+from ._code import identity
 from ._graph import Dump
 from ._tlc import Search
 
@@ -23,9 +24,9 @@ except ImportError:
 
 _SUMMARY = ("initial", "generated_initial", "depth", "generated", "distinct", "dependencies")
 _SEAL = sha256().digest_size
-# Identifies the code that runs TLC and reads its dumps. An upgrade can replace the files
-# while tests run, so this reads them when the code itself is loaded.
-_PLUGIN = sha256(b"".join(path.read_bytes() for path in sorted(Path(__file__).parent.glob("*.py")))).hexdigest()
+# The code that runs TLC and reads its dumps. All of it has been loaded by now, and an upgrade
+# can replace the files later.
+_PLUGIN = identity()
 
 
 class Store:

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import zlib
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -200,12 +201,47 @@ def test_a_graph_that_can_differ_between_runs_is_not_kept(tmp_path, folder, tlc_
     assert not list(folder.iterdir())
 
 
-def test_other_plugin_code_reads_nothing(tmp_path, folder, tlc_runs, monkeypatch):
-    contract = gate(tmp_path)
-    check(contract, Store(lambda: folder, b""), 0, 1)
-    monkeypatch.setattr(_store, "_PLUGIN", "another version")
-    check(contract, Store(lambda: folder, b""), 0, 1)
-    assert len(tlc_runs) == 2
+@pytest.mark.parametrize("module", ["_graph", "_store"])
+def test_an_upgrade_while_the_plugin_loads_leaves_no_graph_for_either_version(session, tmp_path, monkeypatch, module):
+    # The settings of coverage know the package under a folder of this name.
+    site = tmp_path / "site-packages"
+    package = shutil.copytree(Path(_store.__file__).parent, site / "pytest_tlaplus")
+    code = package / "_graph.py"
+    old = code.read_bytes()
+    # Python runs this module before any other one.
+    upgrade = site / "sitecustomize.py"
+    upgrade.write_text(f"""
+import sys
+
+def replace(event, arguments):
+    if event == "import" and arguments[0] == "pytest_tlaplus.{module}":
+        with open({str(code)!r}, "a") as file:
+            file.write("# Another version")
+
+sys.addaudithook(replace)
+""")
+    monkeypatch.setenv("PYTHONPATH", str(site))
+    assert session() == (9, 3, 1)
+    upgrade.unlink()
+    for version in (code.read_bytes(), old):
+        code.write_bytes(version)
+        assert session() == (9, 3, 1)
+    assert session() == (9, 3, 0)
+
+
+def test_a_process_that_cannot_read_its_code_shares_no_graphs(tmp_path):
+    package = shutil.copytree(Path(_store.__file__).parent, tmp_path / "pytest_tlaplus")
+    archive = shutil.make_archive(tmp_path / "archive", "zip", tmp_path, package.name)
+    # Some editors mark a file that is open with a link that leads nowhere.
+    (package / ".#_graph.py").symlink_to("nowhere")
+
+    def name(place):
+        script = "import sys; sys.path[:] = sys.argv[1:]; from pytest_tlaplus import _store; print(_store._PLUGIN)"
+        # Without the site module, coverage does not record these copies.
+        command = [sys.executable, "-S", "-c", script, place, *sys.path]
+        return subprocess.run(command, check=True, capture_output=True).stdout
+
+    assert len({name(place) for place in (tmp_path, tmp_path, archive, archive)}) == 4
 
 
 def test_a_record_holds_no_environment_variable(tmp_path, folder, monkeypatch):
