@@ -1,9 +1,8 @@
 # Benchmarks
 
 How long does a suite of hundreds of trace-checked tests take, and what does it
-cost in CPU and memory? The [benchmark harness](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/benchmarks)
-runs the same tests with and without trace checks and records each test's
-latency, the time spent inside TLC and the resources of the whole process tree.
+cost in CPU and memory? The [benchmarks](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/benchmarks)
+time the same tests with and without trace checks.
 
 ## The workload
 
@@ -25,7 +24,9 @@ The plain baseline runs the same test bodies without the marker or the watches.
 Measured on pytest-tlaplus 0.2.1 (commit 94c3a0e) on an 11-core Apple
 Silicon Mac with 36 GB of memory, Python 3.13, Java 23 and TLC 1.7.4. Every
 run passed all of its tests. Each figure comes from one run. Latency, CPU and
-memory columns come from the largest run in each row.
+memory columns come from the largest run in each row. All tables on this page come
+from an [earlier runner](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/0d4b198/benchmarks)
+that also recorded each test.
 
 ### Serial
 
@@ -118,12 +119,11 @@ are slow.
 ```sh
 python -m pip install -e '.[benchmark]'
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-python benchmarks/run.py --tests 100 300 --sizes medium large --workers 0 auto
+python -m pytest benchmarks -k "large and not xlarge"
 ```
 
-Each invocation writes `benchmarks/results/<timestamp>/summary.md` and
-`results.json`, plus a pytest log, per-test records and a resource timeline
-for every run. Pass `--resume` with a results folder to continue an interrupted
-matrix. The [harness README](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/benchmarks/README.md)
-describes every column. Close other workloads and use `--repeat` before
-comparing two revisions.
+The benchmarks use [pytest-benchmark](https://pytest-benchmark.readthedocs.io/). Each
+table puts a checked session of 300 tests next to the same tests without checks. Leave
+out `-k` to run all three profiles. The
+[benchmark README](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/benchmarks/README.md)
+shows how to compare two revisions and how to read CPU time and memory.

@@ -1,16 +1,67 @@
 # Benchmarks
 
-Measure how long trace-checked pytest suites take and what they cost in CPU
-and memory, at hundreds of tests, against the same suite without checks.
+What do trace checks add to a pytest suite? These benchmarks use
+[pytest-benchmark](https://pytest-benchmark.readthedocs.io/) to find out. Each one
+runs on three sizes of the same model.
 
-## The suite
+| Benchmark | What it times |
+| --- | --- |
+| [`test_session`](test_sessions.py) | A whole pytest process with 300 tests, with and without trace checks, serial and with `-n auto` |
+| [`test_first_check`](test_checks.py) | One check that has to build the model's graph with SANY and TLC |
+| [`test_later_check`](test_checks.py) | One check in a session that already has the graph |
 
-[suite/](suite) is a standalone pytest project. [Procurement.tla](suite/models/Procurement.tla)
-models a purchase order with line items, several approvers, partial receipts
-and invoice matching. [procurement.py](suite/procurement.py) implements it.
-Each test is a seeded walk of up to 40 operations through the enabled
-operations, with every operation watched. Size profiles change the constants
-and therefore the reachable state space.
+## Run them
+
+```sh
+uv venv -p 3.13 .venv && uv pip install -p .venv -e '.[benchmark]'
+export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar  # TLA+ tools 1.7.4
+.venv/bin/python -m pytest benchmarks -k "large and not xlarge"
+```
+
+Each table puts a checked session next to the same walks without checks and gives
+the ratio in brackets. Without `-k`, all three sizes take about three minutes. A
+session in which a walk fails or does not run fails its benchmark.
+
+Close other workloads first. For a steadier result add `--benchmark-min-rounds=20`.
+To see where a check spends its time, run
+`python -m pytest benchmarks/test_checks.py --benchmark-cprofile=cumtime`.
+
+## Compare two revisions
+
+```sh
+git switch main
+python -m pytest benchmarks --benchmark-save=main
+git switch my-change
+python -m pytest benchmarks --benchmark-save=my-change --benchmark-compare='*_main'
+pytest-benchmark compare --between=min,median '*_main' '*_my-change'
+```
+
+`--benchmark-compare` warns if the machine, Python or the JVM differs between the two
+runs. The last command prints the change in percent. Repeat both runs in turn if the
+machine is not idle. The files in `.benchmarks/` name your host, so git ignores them.
+
+They also hold the CPU time and the peak memory of each session, over pytest, its
+workers and every JVM:
+
+```sh
+jq -r '.benchmarks[] | [.name, .extra_info] | @json' .benchmarks/*/*_my-change.json
+```
+
+CPU time is what the operating system charged to the finished processes. Memory is
+sampled every 20 ms and counts shared pages once for each process.
+
+## The workload
+
+[suite/](suite) is a pytest project of its own. [Procurement.tla](suite/models/Procurement.tla)
+models a purchase order with line items, several approvers, partial receipts and
+invoice matching, and [procurement.py](suite/procurement.py) implements it. Each
+test is a seeded walk of up to 40 enabled operations.
+[test_checked.py](suite/test_checked.py) watches every operation and checks the
+trace. [test_plain.py](suite/test_plain.py) runs the same walks and nothing else, in
+a session that does not load the plugin.
+
+A profile sets the bounds of the application and the model, and with them the number
+of reachable states.
 
 | Profile | MaxLines | Quantity | Required | Distinct states | Graph depth |
 | --- | --- | --- | --- | --- | --- |
@@ -19,39 +70,9 @@ and therefore the reachable state space.
 | large | 6 | 10 | 3 | 4,945 | 133 |
 | xlarge | 8 | 20 | 3 | 41,986 | 335 |
 
-`BENCH_MODE=plain` runs the same test bodies without the marker or watches.
-That is the baseline.
-
-## Run
+To run a session by hand:
 
 ```sh
-uv venv -p 3.13 .venv && uv pip install -p .venv -e '.[benchmark]'
-export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar  # TLA+ tools 1.7.4
-.venv/bin/python benchmarks/run.py                     # 100 and 300 tests, medium and large, serial and -n auto
-.venv/bin/python benchmarks/run.py --tests 100 300 500 --sizes medium large xlarge --workers 0 4 auto --repeat 3
+cd benchmarks/suite
+python -m pytest test_checked.py --profile=large --walks=1000
 ```
-
-Each invocation writes `benchmarks/results/<timestamp>/` with `summary.md`,
-`results.json` (all runs and percentiles) and one folder per run holding the
-pytest log, the per-test records and a resource timeline.
-
-To run the suite by hand, set `BENCH_TESTS`, `BENCH_SIZE`, `BENCH_MODE`
-and `BENCH_STEPS`, then run `python -m pytest` in `benchmarks/suite`.
-
-## What is measured
-
-| Column | Source |
-| --- | --- |
-| wall s, tests/s | The whole pytest process, including collection and xdist startup |
-| call p50/p95/p99/max | Per test, the call phase, which includes the trace check that runs after the body |
-| TLC runs, jvm/pre/search/post | `pytest_tlaplus.timing.measure_tlc`: JVM creation, launch until TLC computes initial states, the state search, and the graph dump and exit after it |
-| other | Call time outside TLC: the SANY JVM that lists the model variables, graph decoding and matching in Python, and the test body |
-| CPU s, CPU util | `getrusage(RUSAGE_CHILDREN)` user and system time of every reaped descendant, divided by wall time |
-| peak RSS MB, peak JVMs | Sum over the process tree, sampled every 50 ms with psutil |
-
-Each pytest process builds a graph once, in its first test, and later tests
-reuse it. Only that first test has TLC runs, so the TLC columns describe the
-cold build and `max` shows its latency. Sampling can miss very short processes,
-so peak RSS and JVM counts are lower bounds. CPU time is exact. Close other
-workloads first, and use `--repeat` before comparing runs from different
-revisions.
