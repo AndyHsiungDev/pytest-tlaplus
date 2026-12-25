@@ -413,3 +413,49 @@ def test_a_model_directory_that_is_relinked_earns_no_verdict(tmp_path, monkeypat
     with caching(GraphCache()), pytest.raises(ToolError, match="directory changed"):
         linked.check([{"visits": 0}, {"visits": 1}])
     assert contract.module.exists()
+
+
+def test_a_module_linked_from_elsewhere_is_refused_as_before(tmp_path):
+    shared, model = tmp_path / "shared", tmp_path / "model"
+    shared.mkdir()
+    model.mkdir()
+    (shared / "Approval.tla").write_text(approval.module.read_text())
+    (model / "Approval.tla").symlink_to(shared / "Approval.tla")
+    public = model / "Public.tla"
+    public.write_text("---- MODULE Public ----\nEXTENDS Approval\n====\n")
+    contract = Contract(public, ("status", "decided"))
+    for cache in (None, GraphCache()):
+        with caching(cache), pytest.raises(ToolError, match="Unexpected imported module"):
+            contract.check([PENDING, APPROVED])
+
+
+@pytest.mark.parametrize("name", [f"colon{os.pathsep}path", "études"])
+def test_a_model_path_that_java_may_read_differently_is_not_reused(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    contract = gate(folder)
+    assert _graph._identity(contract.module, contract._settings, ("visits",), (), 30) is None
+
+
+@pytest.mark.parametrize(("options", "stated"), [
+    ("-XX:TieredStopAtLevel=1 -Xmx512m", True),
+    ("-XX:+UseSerialGC -Dfile.encoding=UTF-8", True),
+    ("-XX:Flags=jvm.flags", False),
+    ("-XX:VMOptionsFile=options", False),
+    ("-javaagent:agent.jar", False),
+    ("-Djava.util.logging.config.file=logging", False),
+    ("@options", False),
+])
+def test_only_options_stated_in_full_allow_reuse(monkeypatch, options, stated):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", options)
+    assert _tools.reproducible_launch() is stated
+
+
+def test_launching_java_writes_nothing_into_the_working_directory(tmp_path, monkeypatch):
+    (tmp_path / "model").mkdir()
+    contract = gate(tmp_path / "model")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-Xlog:gc:file=gc.log")
+    _tools._supported.clear()
+    contract.check([{"visits": 0}, {"visits": 1}])
+    assert not (tmp_path / "gc.log").exists()

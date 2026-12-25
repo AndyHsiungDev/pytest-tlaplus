@@ -40,7 +40,11 @@ read-only. TLC runs in place for every check when:
   `TLCSet`, `JavaTime` or a similar operator, because the graph can differ between runs
 - the model directory holds a `.class` file, because a Java override of a module
   operator can read anything at run time
-- `PATH` has a relative entry, or a JVM option variable names an argument file with `@`
+- a `.tla` file in the model directory is a link, or the directory's path holds the
+  path separator or a character outside ASCII
+- `PATH` has a relative entry, or a JVM option variable holds anything but heap,
+  stack, `-XX` and `-D` options that name no file, such as an `@` argument file,
+  an agent or a flags file
 - a file in the model directory cannot be read
 
 Each xdist worker keeps its own graphs. A session that a test starts, as

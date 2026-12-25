@@ -1,6 +1,7 @@
 """Extract complete finite state graphs annotated by TLC."""
 
 import json
+import os
 import re
 import threading
 from collections import OrderedDict, defaultdict
@@ -337,7 +338,9 @@ def _identity(
         tools = (_revision(jar), _revision(Path(java).resolve()))
     except (OSError, ToolError):
         return None
-    if sources is None:
+    # Java splits the library path at the path separator and decodes it with the locale.
+    # Only a plain path reaches it the same way from a copy as from the original.
+    if sources is None or os.pathsep in str(library) or not str(library).isascii():
         return None
     # The requested name, not the target of a link, so SANY still checks the module name.
     return library / module.name, sources, (settings, fields, rules, timeout, tools, launch)
@@ -348,7 +351,8 @@ def _sources(library: Path, copy: Path | None = None) -> tuple[tuple[str, str], 
     Returns the name and digest of each module in `library`, and writes the same text to
     `copy` if given. Returns None if TLC could load something there that a digest cannot
     pin: a Java override of a module operator, which can read anything at run time, a
-    module whose name differs only in letter case, or one that uses runtime operators.
+    module whose name differs only in letter case, a link, which TLC follows to another
+    place, or a module that uses runtime operators.
 
     Raises
         OSError: a directory or a module cannot be read or written.
@@ -358,7 +362,7 @@ def _sources(library: Path, copy: Path | None = None) -> tuple[tuple[str, str], 
         suffix = path.suffix.lower()
         if suffix not in (".tla", ".class") or not path.is_file():
             continue
-        if path.suffix != ".tla":
+        if path.suffix != ".tla" or path.is_symlink():
             return None
         content = path.read_bytes()
         if _RUNTIME.search(content):

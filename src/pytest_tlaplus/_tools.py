@@ -201,15 +201,26 @@ def launch_settings() -> tuple[str | None, ...]:
                  for name in ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"))
 
 
+# JVM options whose whole effect is in their text. An argument file, an agent, a flags
+# file or a property that names a file can change while the option stays the same.
+_STATED_OPTION = re.compile(
+    r"-X(?:ms|mx|ss)\d+[kKmMgGtT]?"
+    r"|-XX:[+-]\w+"
+    r"|-XX:(?!\w*(?i:file|flags|path|dir))\w+=[\w.+-]*"
+    r"|-D(?![\w.]*(?i:file|path|dir|properties|config|policy)=)[\w.]+=[^/\\@\s]*"
+)
+
+
 def reproducible_launch() -> bool:
     """
     Whether the environment alone decides which java runs and with which options. A
-    relative PATH entry resolves against each launch's work directory, and an option
-    argument file can change while its name stays the same.
+    relative PATH entry resolves against each launch's work directory, and some options
+    read files that can change while the option stays the same.
     """
     entries = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    options = launch_settings()[1:]
-    return all(os.path.isabs(e) for e in entries) and not any("@" in v for v in options if v)
+    options = " ".join(filter(None, launch_settings()[1:])).split()
+    return (all(os.path.isabs(e) for e in entries)
+            and all(_STATED_OPTION.fullmatch(option) for option in options))
 
 
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
@@ -233,9 +244,12 @@ def _prompt_exit(timeout: float) -> tuple[str, ...]:
         return ()
     key = (path, found.st_ino, found.st_mtime_ns, launch_settings())
     if key not in _supported:
+        # Like any launch, the probe keeps whatever the JVM writes out of the project.
         try:
-            probe = subprocess.run([str(path), _PROMPT_EXIT, "-version"], stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=timeout)
+            with TemporaryDirectory(prefix="pytest-tlaplus-") as work:
+                probe = subprocess.run([java, f"-Djava.io.tmpdir={work}", _PROMPT_EXIT, "-version"],
+                                       cwd=work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             return ()
         _supported[key] = probe.returncode == 0
