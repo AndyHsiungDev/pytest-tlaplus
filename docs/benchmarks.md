@@ -90,7 +90,7 @@ The first row comes from the [baseline](#baseline) below.
 Tuning stops here. A later check takes less time than pytest needs to run the
 same test without it, and it no longer depends on the size of the model. Most of
 that time goes into reading the model files again and identifying the tools, which
-keeps an outdated graph from giving a verdict. SANY and TLC take 81% to 99% of a
+keeps an outdated graph from giving a verdict. SANY and TLC take 82% to 98% of a
 first check, depending on the model. To shorten them, a JVM would have to stay
 alive between sessions, or TLC itself would have to change.
 
