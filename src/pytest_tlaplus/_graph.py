@@ -1,17 +1,19 @@
 """Extract complete finite state graphs annotated by TLC."""
 
 import json
+import os
 import re
 import shutil
 import threading
 from collections import OrderedDict, defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from xml.etree import ElementTree
 
 from . import _tlc, _tools
@@ -21,24 +23,39 @@ from ._tlc import Search
 from ._tools import ToolError
 
 
+def plain(value: Scalar | Mapping[str, str]) -> Scalar | dict[str, str]:
+    """Returns a node value as a new JSON-ready object."""
+    return dict(value) if isinstance(value, Mapping) else value
+
+
+# Tests in a session share graphs, so a graph is read-only once built.
 @dataclass(frozen=True)
 class Node:
-    values: dict[str, Scalar | dict[str, str]]
-    row: dict[str, Scalar]
+    values: Mapping[str, Scalar | Mapping[str, str]]
+    row: Mapping[str, Scalar]
     failed: frozenset[str]
 
+    def __post_init__(self):
+        values = {name: MappingProxyType(dict(value)) if isinstance(value, Mapping) else value
+                  for name, value in self.values.items()}
+        object.__setattr__(self, "values", MappingProxyType(values))
+        object.__setattr__(self, "row", MappingProxyType(dict(self.row)))
+
     def copy_values(self) -> dict[str, Scalar | dict[str, str]]:
-        """Returns the values in a form that cannot change a graph that tests share."""
-        return {name: dict(value) if isinstance(value, dict) else value
-                for name, value in self.values.items()}
+        return {name: plain(value) for name, value in self.values.items()}
 
 
 @dataclass(frozen=True)
 class Graph:
-    nodes: dict[str, Node]
+    nodes: Mapping[str, Node]
     initial: frozenset[str]
-    edges: dict[str, tuple[tuple[str, str], ...]]
-    dependencies: dict[str, str]
+    edges: Mapping[str, tuple[tuple[str, str], ...]]
+    dependencies: Mapping[str, str]
+
+    def __post_init__(self):
+        object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
+        object.__setattr__(self, "edges", MappingProxyType({k: tuple(v) for k, v in self.edges.items()}))
+        object.__setattr__(self, "dependencies", MappingProxyType(dict(self.dependencies)))
 
 
 def _declarations(xml: str, name: str) -> tuple[str, ...]:
@@ -279,8 +296,8 @@ _cache = ContextVar[GraphCache | None]("graph_cache", default=None)
 
 
 @contextmanager
-def caching(cache: GraphCache) -> Iterator[None]:
-    """Lets graph loads in this context reuse and fill `cache`."""
+def caching(cache: GraphCache | None) -> Iterator[None]:
+    """Lets graph loads in this context reuse and fill `cache`, or none if it is None."""
     token = _cache.set(cache)
     try:
         yield
@@ -288,36 +305,47 @@ def caching(cache: GraphCache) -> Iterator[None]:
         _cache.reset(token)
 
 
+# Options that the JVM reads from the environment can change what Java and TLC do.
+_LAUNCH = ("JAVA_HOME", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")
+
+
+def _revision(path: Path) -> tuple:
+    stat = path.stat()
+    return str(path), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def _identity(
     module: Path, settings: TraceConfig, fields: tuple[str, ...], rules: tuple[str, ...],
+    timeout: float,
 ) -> tuple | None:
     """
     Names the graph that TLC would build now. Returns None when the graph may differ
-    between runs or the tools are absent, so the caller runs TLC and reports any error.
-
-    Raises
-        ToolError: a model file or the jar cannot be read.
+    between runs or its inputs cannot be read, so the caller runs TLC as if there were no
+    cache and reports any error the same way.
     """
+    expressions = " ".join((*fields, *rules, settings.init, settings.next, settings.constants))
     java = shutil.which("java")
-    if java is None:
+    if java is None or _RUNTIME.search(expressions.encode()):
         return None
-    jar = Path(_tools.jar())
-    library = module.absolute().parent.resolve()
-    sources = []
     try:
-        # TLC can import any sibling module, including one created after the last build.
-        for path in sorted(library.glob("*.tla")):
-            if not path.is_file():
+        jar = Path(_tools.jar())
+        library = module.absolute().parent.resolve()
+        sources = []
+        # TLC loads any sibling module and Java overrides of module operators. File times
+        # change on every write, so an edit that is undone during a build changes the key.
+        for path in sorted(library.iterdir()):
+            if path.suffix not in (".tla", ".class") or not path.is_file():
                 continue
+            revision = _revision(path)
             content = path.read_bytes()
-            if _RUNTIME.search(content):
+            if path.suffix == ".tla" and _RUNTIME.search(content):
                 return None
-            sources.append((path.name, sha256(content).hexdigest()))
-        tool = jar.stat()
-    except OSError as exc:
-        raise ToolError(f"Cannot check model revisions: {exc}") from exc
-    return (library / module.name, tuple(sources), settings, fields, rules,
-            jar, tool.st_ino, tool.st_size, tool.st_mtime_ns, java)
+            sources.append((revision, sha256(content).hexdigest()))
+        tools = (_revision(jar), _revision(Path(java).resolve()))
+    except (OSError, ToolError):
+        return None
+    launch = tuple(os.environ.get(name) for name in _LAUNCH)
+    return (library / module.name, tuple(sources), settings, fields, rules, timeout, tools, launch)
 
 
 def load(
@@ -327,12 +355,12 @@ def load(
     if module.suffix != ".tla" or not module.is_file():
         raise ToolError(f"Cannot find TLA+ module {module}")
     cache = _cache.get()
-    key = None if cache is None else _identity(module, settings, fields, rules)
+    key = None if cache is None else _identity(module, settings, fields, rules, timeout)
     if key is not None and (graph := cache.get(key)) is not None:
         return graph
     graph = _build(module, settings, fields, rules, timeout=timeout)
-    # Keep the graph only if no model file changed while TLC ran.
-    if key is not None and _identity(module, settings, fields, rules) == key:
+    # Keep the graph only if no input changed while TLC ran.
+    if key is not None and _identity(module, settings, fields, rules, timeout) == key:
         cache.put(key, graph)
     return graph
 

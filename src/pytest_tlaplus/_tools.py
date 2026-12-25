@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import stat
 import subprocess
 from collections.abc import Iterator
@@ -183,9 +184,34 @@ def export_declarations(module: Path, *, timeout: float) -> str:
 QUICK = ("-XX:TieredStopAtLevel=1",)
 
 # TLC's fingerprint set is an RMI object, so a listener thread stays in native code. At exit
-# HotSpot waits at least 300 ms for such threads unless told otherwise. JVMs without the
-# option ignore it.
-_PROMPT_EXIT = ("-XX:+IgnoreUnrecognizedVMOptions", "-XX:UserThreadWaitAttemptsAtExit=0")
+# HotSpot waits at least 300 ms for such threads unless told otherwise.
+_PROMPT_EXIT = "-XX:UserThreadWaitAttemptsAtExit=0"
+_supported: dict[tuple, bool] = {}
+
+
+def _prompt_exit(timeout: float) -> tuple[str, ...]:
+    """
+    Returns the option that lets TLC exit as soon as it finishes, if this JVM accepts it.
+    Older JVMs refuse to start with an unknown option.
+    """
+    java = shutil.which("java")
+    if java is None:
+        return ()
+    try:
+        path = Path(java).resolve()
+        found = path.stat()
+    except OSError:
+        return ()
+    # The macOS launcher picks the JVM from JAVA_HOME.
+    key = (path, found.st_ino, found.st_mtime_ns, os.environ.get("JAVA_HOME"))
+    if key not in _supported:
+        try:
+            probe = subprocess.run([str(path), _PROMPT_EXIT, "-version"], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return ()
+        _supported[key] = probe.returncode == 0
+    return (_PROMPT_EXIT,) if _supported[key] else ()
 
 
 def tlc(
@@ -200,7 +226,7 @@ def tlc(
         MissingTool: the jar or Java is absent.
         ToolError: the module does not parse, or another TLC version answered.
     """
-    arguments = ("-XX:+UseParallelGC", *_PROMPT_EXIT, *jvm, f"-DTLA-Library={library}",
+    arguments = ("-XX:+UseParallelGC", *_prompt_exit(timeout), *jvm, f"-DTLA-Library={library}",
                  "-cp", jar(), "tlc2.TLC", "-workers", str(workers), *options, name)
     measurement = None
     if timing._runs.get() is None:

@@ -76,23 +76,25 @@ listener thread. Trace graph builds and SANY use only the C1 compiler, which
 finishes short runs sooner and keeps xdist workers from competing for C2
 compiler threads.
 
-Measured at commit 7073d94 on the same machine. Every run passed all of its
-tests. Each figure is the median of two runs.
+Each column adds one change, on the same machine. The last column adds the
+safety checks that the final cache keeps: file times, Java overrides and JVM
+options in the key, and read-only graphs. Every run passed all of its tests.
+Each figure is the median of two runs.
 
-| Large profile | Baseline | Graph reuse | Prompt TLC exit | C1 graph builds |
-| --- | --- | --- | --- | --- |
-| 300 tests, serial | 374 s | 2.0 s | 1.5 s | 1.4 s |
-| 500 tests, `-n auto` | 123 s | 4.1 s | 3.9 s | 2.8 s |
-| Per test p50, serial | 1,246 ms | 1.1 ms | 1.1 ms | 1.1 ms |
-| First test, serial | 1,246 ms | 1,220 ms | 770 ms | 640 ms |
+| Large profile | Baseline | Graph reuse | Prompt TLC exit | C1 graph builds | Final |
+| --- | --- | --- | --- | --- | --- |
+| 300 tests, serial | 374 s | 2.0 s | 1.5 s | 1.4 s | 1.4 s |
+| 500 tests, `-n auto` | 123 s | 4.1 s | 3.9 s | 2.8 s | 2.9 s |
+| Per test p50, serial | 1,246 ms | 1.1 ms | 1.1 ms | 1.1 ms | 1.1 ms |
+| First test, serial | 1,246 ms | 1,220 ms | 770 ms | 640 ms | 690 ms |
 
 ### Serial
 
 | Profile | 100 / 300 / 500 tests | Per test p50 | First test | CPU time at 500 | Peak RSS |
 | --- | --- | --- | --- | --- | --- |
-| medium | 0.8 s / 1.2 s / 1.6 s | 1.0 ms | 490 ms | 1.4 s | 170 MB |
-| large | 1.0 s / 1.4 s / 1.8 s | 1.1 ms | 640 ms | 1.7 s | 200 MB |
-| xlarge | 2.5 s / 3.3 s / 4.3 s | 3.7 ms | 1,820 ms | 4.6 s | 320 MB |
+| medium | 0.9 s / 1.3 s / 1.7 s | 1.0 ms | 540 ms | 1.5 s | 150 MB |
+| large | 1.1 s / 1.4 s / 1.8 s | 1.1 ms | 690 ms | 1.8 s | 190 MB |
+| xlarge | 2.7 s / 3.7 s / 4.6 s | 4.1 ms | 1,940 ms | 4.8 s | 320 MB |
 
 The plain baseline takes 0.3 s, 0.7 s and 1.1 s for the same test counts.
 Only the first test runs TLC. On xlarge most of that first test is decoding
@@ -102,12 +104,12 @@ the 41,986-state graph in Python.
 
 | Profile | 100 / 300 / 500 tests with `-n auto` | CPU time at 500 | Peak RSS |
 | --- | --- | --- | --- |
-| medium | 2.4 s / 2.4 s / 2.5 s | 18 s | 1.4 GB |
-| large | 2.6 s / 2.6 s / 2.8 s | 21 s | 1.5 GB |
-| xlarge | 4.8 s / 5.0 s / 5.4 s | 47 s | 3.6 GB |
+| medium | 2.3 s / 2.4 s / 2.6 s | 18 s | 1.5 GB |
+| large | 2.7 s / 2.7 s / 2.9 s | 22 s | 1.7 GB |
+| xlarge | 5.0 s / 5.4 s / 5.7 s | 51 s | 3.6 GB |
 
 Every worker builds the graph itself, so eleven builds start together and the
-first test of each worker takes about 1.7 s on large. For this workload a
+first test of each worker takes about 1.8 s on large. For this workload a
 serial run is now faster than xdist. Use xdist when the test bodies themselves
 are slow.
 

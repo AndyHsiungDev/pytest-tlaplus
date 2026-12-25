@@ -163,11 +163,10 @@ def _contract(item: pytest.Item, markers: list[pytest.Mark]) -> Contract:
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item: pytest.Item, nextitem):
-    # Trace checks in this session share TLC graphs. Direct API calls elsewhere still
-    # run TLC each time.
-    if not _obligations.tracked(item):
-        return (yield)
-    with _graph.caching(item.config.stash[_graphs]):
+    # Trace checks in this session share TLC graphs. Other items, including any session
+    # nested in them, run TLC each time.
+    cache = item.config.stash[_graphs] if _obligations.tracked(item) else None
+    with _graph.caching(cache):
         return (yield)
 
 

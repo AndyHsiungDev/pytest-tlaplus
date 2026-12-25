@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._graph import permitted
+from ._graph import permitted, plain
 from ._matching import Match, avoiding, rejection_text
 from ._tools import ToolError
 
@@ -27,7 +27,7 @@ def _hidden_choices(result: Match, names: list[str]) -> dict:
         for name in names:
             values = (result.graph.nodes[state].values[name] for state in layer)
             # Opaque TLC terms are unhashable and Python equates False and 0.
-            distinct = {json.dumps(v, sort_keys=True) for v in values}
+            distinct = {json.dumps(plain(v), sort_keys=True) for v in values}
             choices[name] = [json.loads(key) for key in sorted(distinct)]
         hidden.append(choices)
         unanimous.append({k: vs[0] for k, vs in choices.items() if len(vs) == 1})

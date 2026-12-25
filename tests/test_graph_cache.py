@@ -1,13 +1,13 @@
 """A session reuses TLC graphs only while every input that shapes them is unchanged."""
 
-import copy
 from collections import Counter
 
 import pytest
 
-from pytest_tlaplus import Contract, TraceMismatch, _diagnostics, _tools
+from pytest_tlaplus import Contract, TraceMismatch, _diagnostics, _graph, _tools
 from pytest_tlaplus._graph import GraphCache, caching
 from pytest_tlaplus._recorder import Recording
+from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
 from tests.gate import gate
 from tests.test_diagnostics import GATE
@@ -67,43 +67,131 @@ def test_ban(tla):
 
 def test_edited_and_broken_models_are_checked_again(pytester, launches):
     result = run(pytester, """
-BROKEN = ORIGINAL.replace("Next ==", "Next == (")
-
-
 @pytest.mark.tla(model())
 def test_1_original(tla):
     walk(tla, 0, 1, 2)
 
 
 @pytest.mark.tla(model())
-def test_2_tightened(tla):
+def test_2_unchanged(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_3_tightened(tla):
     GATE_TLA.write_text(ORIGINAL.replace("visits < MaxVisits", "visits < 1"))
     walk(tla, 0, 1, 2)
 
 
 @pytest.mark.tla(model())
-def test_3_broken(tla):
-    GATE_TLA.write_text(BROKEN)
+def test_4_broken(tla):
+    GATE_TLA.write_text(ORIGINAL.replace("Next ==", "Next == ("))
     walk(tla, 0, 1)
 
 
 @pytest.mark.tla(model())
-def test_4_restored(tla):
+def test_5_still_broken(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_6_restored(tla):
     GATE_TLA.write_text(ORIGINAL)
     walk(tla, 0, 1, 2)
-
-
-@pytest.mark.tla(model())
-def test_5_broken_again(tla):
-    GATE_TLA.write_text(BROKEN)
-    walk(tla, 0, 1)
 """)
-    result.assert_outcomes(passed=2, failed=3)
+    result.assert_outcomes(passed=3, failed=3)
     output = result.stdout.str()
     assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in output
     assert output.count("ToolError: Gate.tla\n***Parse Error***") == 2
-    # The restored model reuses the first graph. Neither broken model left a graph behind.
+    # Only the unchanged model reuses a graph. A broken model is parsed again every time,
+    # and rewriting a file builds again even if its text is unchanged.
+    assert launches == {"tlc": 3, "export_declarations": 5}
+
+
+def test_changed_launch_settings_and_java_overrides_build_again(pytester, launches):
+    result = run(pytester, """
+import os
+
+
+@pytest.mark.tla(model())
+def test_1_original(tla):
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_2_override(tla):
+    Path("Other.class").write_bytes(b"not loaded")
+    walk(tla, 0, 1)
+
+
+@pytest.mark.tla(model())
+def test_3_options(tla, monkeypatch):
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-XX:+NoSuchOption")
+    walk(tla, 0, 1)
+""")
+    result.assert_outcomes(passed=2, failed=1)
+    assert "test_3_options - Failed: ToolError" in result.stdout.str()
+    assert launches == {"tlc": 2, "export_declarations": 3}
+
+
+def test_an_untracked_nested_session_runs_tlc_itself(pytester, launches):
+    gate(pytester.path)
+    nested = pytester.path / "nested"
+    nested.mkdir()
+    (nested / "test_direct.py").write_text(f"""
+from pathlib import Path
+from pytest_tlaplus import Contract
+
+def test_direct():
+    Contract(Path({str(pytester.path / "Gate.tla")!r}), ("visits",),
+             config=Path({str(pytester.path / "Gate.cfg")!r})).check([{{"visits": 0}}, {{"visits": 1}}])
+""")
+    pytester.makepyfile(test_trace=GATE + f"""
+pytest_plugins = ["pytester"]
+here = Path(__file__).parent
+outer = Contract(here / "Gate.tla", ("visits",), config=here / "Gate.cfg")
+
+
+@pytest.mark.tla(outer)
+def test_outer(tla, pytester):
+    # The pytester fixture changes the working directory, so every path is absolute.
+    outer.check([{{"visits": 0}}, {{"visits": 1}}])
+    pytester.runpytest_inprocess({str(nested)!r}, "-p", "no:cacheprovider").assert_outcomes(passed=1)
+    tla.observe(visits=0)
+    tla.observe(visits=1)
+""")
+    pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", "test_trace.py").assert_outcomes(passed=1)
+    # The outer test builds once and reuses it for its trace. The nested test builds again.
     assert launches["tlc"] == 2
+
+
+def test_runtime_operators_in_fields_are_not_cached(tmp_path):
+    contract = gate(tmp_path)
+    settings = contract._settings
+    assert _graph._identity(contract.module, settings, ("visits",), (), 30) is not None
+    assert _graph._identity(contract.module, settings, ("visits", "JavaTime"), (), 30) is None
+
+
+def test_quick_jvms_build_graphs_and_full_jvms_search(tmp_path, monkeypatch):
+    calls = []
+    original = _tools.java
+
+    def recorded(*arguments, **options):
+        calls.append((options["operation"], arguments))
+        return original(*arguments, **options)
+
+    monkeypatch.setattr(_tools, "java", recorded)
+    contract = gate(tmp_path)
+    contract.check([{"visits": 0}, {"visits": 1}])
+    free = tmp_path / "Free.cfg"
+    free.write_text(contract.config.read_text() + "CHECK_DEADLOCK FALSE\n")
+    standalone(contract.module, free)
+    exit_option = _tools._prompt_exit(30)
+    assert [(operation, "-XX:TieredStopAtLevel=1" in arguments,
+             all(option in arguments for option in exit_option) if operation == "TLC" else None)
+            for operation, arguments in calls] == [
+        ("SANY variable discovery", True, None), ("TLC", True, True), ("TLC", False, True),
+    ]
 
 
 def test_models_that_depend_on_the_run_launch_tlc_every_time(pytester, launches):
@@ -131,6 +219,11 @@ def _scribble(value):
         value.clear()
 
 
+def _snapshot(graph):
+    nodes = {key: (node.copy_values(), dict(node.row), node.failed) for key, node in graph.nodes.items()}
+    return nodes, graph.initial, dict(graph.edges), dict(graph.dependencies)
+
+
 def test_reports_cannot_change_a_shared_graph(tmp_path):
     module = tmp_path / "Bag.tla"
     module.write_text(r"""---- MODULE Bag ----
@@ -144,9 +237,16 @@ Next == n < 2 /\ n' = n + 1 /\ items' = items \cup {n}
     rows = [{"n": n} for n in range(3)]
     with caching(GraphCache()):
         result = bag._match(rows, labels=None, monitor=None)
-        shared = copy.deepcopy(result.graph)
+        shared = _snapshot(result.graph)
         with pytest.raises(TraceMismatch) as mismatch:
             bag.check([{"n": 0}, {"n": 2}])
+        exposed = mismatch.value.result.graph
+        assert exposed is result.graph
+        node = next(iter(exposed.nodes.values()))
+        for change in (lambda: node.row.update(n=9), lambda: node.values["items"].update(tla="{}"),
+                       lambda: exposed.nodes.clear(), lambda: exposed.dependencies.clear()):
+            with pytest.raises((TypeError, AttributeError)):
+                change()
         _scribble(mismatch.value.details)
         record = _diagnostics.describe(result, Recording(rows, [], [None] * 3), {}, scenario=None,
                                        fault=None, error=None, explain=True)
@@ -159,4 +259,15 @@ Next == n < 2 /\ n' = n + 1 /\ items' = items \cup {n}
         _scribble(inventory.profile)
         again = bag._match(rows, labels=None, monitor=None)
     assert again.graph is result.graph
-    assert result.graph == shared
+    assert _snapshot(result.graph) == shared
+
+def test_an_unreadable_unrelated_module_does_not_break_a_check(tmp_path):
+    contract = gate(tmp_path)
+    unrelated = tmp_path / "Unrelated.tla"
+    unrelated.write_text("---- MODULE Unrelated ----\n====\n")
+    unrelated.chmod(0)
+    try:
+        with caching(GraphCache()):
+            contract.check([{"visits": 0}, {"visits": 1}])
+    finally:
+        unrelated.chmod(0o644)

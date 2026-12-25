@@ -22,14 +22,22 @@ summary before using the graph. An empty initial set, a truncated graph
 or an inconsistent summary gives a `ToolError`.
 
 Within one pytest session, marked tests reuse a graph that TLC has already
-built for the same inputs: the module path, the contents of every `.tla` file
-in its directory, the configuration, fields, required predicates, the TLA+
-tools jar and the Java executable. Editing a model during the session builds
-a new graph. Failed builds are never reused. A model directory that uses
-`RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or similar operators runs TLC
-for every check, because its graph can differ between runs. Each xdist worker
-keeps its own graphs. Calls to `Contract.check` outside a marked test always
-run TLC. The [benchmarks](benchmarks.md) show the effect.
+built for the same inputs:
+
+- the module path, and the contents and file times of every `.tla` and `.class`
+  file in its directory
+- the configuration, fields, required predicates and timeout
+- the TLA+ tools jar and the Java executable
+- `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS`
+
+Writing to a model file during the session builds a new graph, even if the
+text is unchanged. Failed builds are never reused, and a shared graph is
+read-only. TLC runs for every check when the model directory, a field or a
+predicate uses `RandomElement`, `TLCGet`, `TLCSet`, `JavaTime` or a similar
+operator, because the graph can differ between runs. It also runs every time
+if a file in the model directory cannot be read. Each xdist worker keeps its
+own graphs. Calls to `Contract.check` outside a marked test always run TLC.
+The [benchmarks](benchmarks.md) show the effect.
 
 Start with the initial states. For each later sample, take one outgoing
 edge from a surviving state. Filter by the observed values, any incoming
@@ -164,8 +172,9 @@ explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
 
-Each trace launches SANY and TLC separately. Large graphs require memory
-for all reachable states and transitions. Generated cases repeat this cost.
+A graph that the session has not built yet launches SANY and TLC separately.
+Large graphs require memory for all reachable states and transitions, once per
+xdist worker. Generated cases and later tests reuse the graph.
 A timeout or unexpected TLC output raises `ToolError` and leaves the trace unresolved.
 
 ## Supported input
