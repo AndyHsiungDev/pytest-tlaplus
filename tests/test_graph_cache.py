@@ -14,7 +14,7 @@ from pytest_tlaplus._recorder import Recording
 from pytest_tlaplus._reuse import GraphCache, caching, identify
 from pytest_tlaplus._tlc import standalone
 from pytest_tlaplus.coverage import explore
-from tests.gate import gate
+from tests.gate import gate, visits
 from tests.test_diagnostics import GATE
 from tests.test_model_failures import APPROVED, PENDING, wrap_tlc
 
@@ -401,6 +401,29 @@ def test_a_reusable_build_earns_no_verdict_when_a_module_moves(tmp_path, monkeyp
         wrap_tlc(monkeypatch, after=lambda result, work: move())
     with caching(GraphCache()), pytest.raises(ToolError, match=message):
         Contract(module, ("status", "decided")).check([PENDING, APPROVED])
+
+
+def test_an_import_that_changes_after_it_was_read_is_checked_as_it_is_now(tmp_path, monkeypatch):
+    imported = gate(tmp_path)
+    original = imported.module.read_text()
+    module = tmp_path / "Public.tla"
+    module.write_text("---- MODULE Public ----\nEXTENDS Gate\n====\n")
+    contract = Contract(module, ("visits",), config=imported.config)
+    cache = GraphCache()
+    find = cache.get
+
+    def tighten(key):
+        imported.module.write_text(original.replace("visits < MaxVisits", "visits < 1"))
+        return find(key)
+
+    with caching(cache):
+        contract.check(visits(0, 1, 2))
+        with monkeypatch.context() as patch, pytest.raises(TraceMismatch):
+            patch.setattr(cache, "get", tighten)
+            contract.check(visits(0, 1, 2))
+        # The graph of the edited text must not stand for the original.
+        imported.module.write_text(original)
+        contract.check(visits(0, 1, 2))
 
 
 def test_a_module_that_vanishes_before_the_build_is_a_tool_error(tmp_path, monkeypatch):

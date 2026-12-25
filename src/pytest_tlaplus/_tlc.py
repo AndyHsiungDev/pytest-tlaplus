@@ -34,8 +34,8 @@ class Search:
     distinct: int
     counterexample: tuple[str, ...]
     dependencies: dict[str, str]
-    # Every module TLC parsed, including standard ones from the jar.
-    modules: frozenset[str] = frozenset()
+    # The modules that TLC took from its jar.
+    standard: frozenset[str] = frozenset()
 
 
 def _read_search(
@@ -163,12 +163,10 @@ def _run(
         name, *([] if standalone else ["-deadlock"]), *options,
         library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
-    dependencies = _dependencies(result.stdout, module, work, name, revisions)
+    dependencies, standard = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
         _standalone_failure(result, work / f"{name}.cfg", workers)
-    search = _read_search(result, invariant, dependencies)
-    parsed = re.findall(r"^Parsing file (.+)$", result.stdout, re.M)
-    search = replace(search, modules=frozenset(Path(path).stem for path in parsed))
+    search = replace(_read_search(result, invariant, dependencies), standard=standard)
     runs = timing._runs.get()
     if runs is not None:
         if measurement is None:
@@ -184,13 +182,15 @@ def _dependencies(output, module, work, name, siblings):
     if not {name, module.stem} <= parsed_modules or parsed_modules != processed:
         raise ToolError("Incomplete TLC module evidence", transcript=output)
 
-    dependencies = {}
+    dependencies, standard = {}, set()
     workspace = work.resolve()
     library = module.parent.resolve()
     for parsed in parsed_files:
         path = Path(parsed)
         path = path.parent.resolve() / path.name
         if path.parent == workspace:
+            # TLC unpacks the modules of its jar here.
+            standard.add(path.stem)
             continue
         if path not in siblings:
             raise ToolError(f"Unexpected imported module: {path}")
@@ -202,7 +202,7 @@ def _dependencies(output, module, work, name, siblings):
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
         if path != library / module.name:
             dependencies[path.name] = sha256(content).hexdigest()
-    return dependencies
+    return dependencies, frozenset(standard - {name})
 
 
 @contextmanager

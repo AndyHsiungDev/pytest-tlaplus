@@ -91,11 +91,10 @@ class Store:
             self._trim(path.parent)
 
     def _trim(self, directory: Path) -> None:
-        records = [(found.st_mtime_ns, found.st_size, path)
-                   for path in directory.iterdir() for found in [path.stat()]]
+        records = {path: path.stat() for path in directory.iterdir() if path.suffix != ".lock"}
         total = 0
-        for _, size, path in sorted(records, reverse=True):
-            total += size
+        for path in sorted(records, key=lambda path: records[path].st_mtime_ns, reverse=True):
+            total += records[path].st_size
             if total > self._capacity:
                 path.unlink()
 

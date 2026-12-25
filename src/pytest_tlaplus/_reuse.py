@@ -9,7 +9,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from hashlib import sha256
-from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
@@ -82,6 +81,9 @@ def caching(cache: GraphCache | None) -> Iterator[None]:
 # every run, so each check keeps its own TLC run.
 _RUNTIME = re.compile(rb"\b(?:RandomElement|RandomSubset|RandomSetOfSubsets|RandomSubsetSet"
                       rb"|TLCGet|TLCSet|JavaTime|IOExec|IOEnv)\b")
+# The standard modules that hold no other operator of that kind. TLC tells which modules it
+# took from its jar. One that is not listed here can differ on every run, as Randomization does.
+_STANDARD = {"Bags", "FiniteSets", "Integers", "Naturals", "RealTime", "Reals", "Sequences", "TLC"}
 
 
 # Each check reads the models again. Only the work on a text that it has seen is saved.
@@ -104,32 +106,30 @@ def _plain(library: Path) -> bool:
 def _sources(library: Path, copy: Path | None = None) -> Sources | None:
     """
     Returns the name and digest of each module in `library`, and writes the same text to
-    `copy` if given. Returns None if TLC could load something there that a digest cannot
-    pin: a Java override of a module operator, which can read anything at run time, a
-    module whose name differs only in letter case, a link, which TLC follows to another
-    place, or a module that uses runtime operators.
-
-    Raises
-        OSError: a directory or a module cannot be read or written.
+    `copy` if given. Returns None if a file cannot be read or written, or if TLC could load
+    something there that a digest cannot pin: a Java override of a module operator, which
+    can read anything at run time, a module whose name differs only in letter case, a link,
+    which TLC follows to another place, or a module that uses runtime operators.
     """
     sources = []
-    with os.scandir(library) as entries:
-        found = sorted(entries, key=attrgetter("name"))
-    for entry in found:
-        suffix = os.path.splitext(entry.name)[1]
-        if suffix.lower() not in (".tla", ".class") or not entry.is_file():
-            continue
-        if suffix != ".tla" or entry.is_symlink():
-            return None
-        with open(entry, "rb", buffering=0) as file:
-            content = file.read()
-        digest = _digest(content)
-        if digest is None:
-            return None
-        if copy is not None:
-            (copy / entry.name).write_bytes(content)
-        sources.append((entry.name, digest))
-    return tuple(sources)
+    try:
+        with os.scandir(library) as entries:
+            for entry in entries:
+                if not entry.name.lower().endswith((".tla", ".class")) or not entry.is_file():
+                    continue
+                if not entry.name.endswith(".tla") or entry.is_symlink():
+                    return None
+                with open(entry, "rb", buffering=0) as file:
+                    content = file.read()
+                digest = _digest(content)
+                if digest is None:
+                    return None
+                if copy is not None:
+                    (copy / entry.name).write_bytes(content)
+                sources.append((entry.name, digest))
+    except OSError:
+        return None
+    return tuple(sorted(sources))
 
 
 def identify(
@@ -143,14 +143,8 @@ def identify(
     library = module.absolute().parent
     shape = settings.init, settings.next, settings.constants
     expressions = " ".join((*shape, *fields, *rules)).encode()
-    tools = _tools.toolchain()
-    if tools is None or _digest(expressions) is None or not _plain(library):
-        return None
-    try:
-        sources = _sources(library)
-    except OSError:
-        return None
-    if not sources:
+    tools, sources = _tools.toolchain(), _sources(library)
+    if tools is None or sources is None or _digest(expressions) is None or not _plain(library):
         return None
     # The requested name, not the target of a link, so SANY still checks the module name.
     return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
@@ -173,20 +167,17 @@ def load(
     key = None if cache is None else identify(module, settings, fields, rules)
     if key is None:
         return _graph.build(module, settings, fields, rules, timeout=timeout)
-    if (graph := cache.get(key)) is not None:
-        return graph
-    store = cache.store
-    if store is None:
-        return _build_shared(cache, key, module, settings, timeout)
-    graph = _restore(store, key)
-    if graph is None:
-        # SANY and TLC can take `timeout` seconds each.
-        with store.turn(key, 2 * timeout) as waited:
-            graph = _restore(store, key)
-            if graph is None and not waited:
-                return _build_shared(cache, key, module, settings, timeout)
-    # The files can change while this process waits or reads.
-    if graph is None or identify(module, settings, fields, rules) != key:
+    graph, store = cache.get(key), cache.store
+    if graph is None and store is not None:
+        graph = _restore(store, key)
+        if graph is None:
+            # SANY and TLC can take `timeout` seconds each.
+            with store.turn(key, 2 * timeout) as waited:
+                graph = _restore(store, key)
+                if graph is None and not waited:
+                    return _build_shared(cache, key, module, settings, timeout)
+    # The files can change one after the other while this process reads them or waits.
+    if graph is None or _sources(module.absolute().parent) != key.sources:
         return _build_shared(cache, key, module, settings, timeout)
     cache.put(key, graph)
     return graph
@@ -217,12 +208,9 @@ def _build_shared(
     before = _tlc._snapshot(module)
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         library, work = Path(directory, "model"), Path(directory, "work")
-        try:
-            library.mkdir()
-            work.mkdir()
-            copied = _sources(source, library)
-        except OSError:
-            copied = None
+        library.mkdir()
+        work.mkdir()
+        copied = _sources(source, library)
         if copied is None:
             return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
         parsed = module.name, copied, key.tools
@@ -236,7 +224,7 @@ def _build_shared(
     # The graph belongs to the text that TLC read and to the tools that ran.
     if _tools.toolchain() == key.tools:
         cache.names[parsed] = dump.variables
-        if copied == key.sources:
+        if copied == key.sources and dump.search.standard <= _STANDARD:
             cache.put(key, graph)
             if cache.store is not None:
                 cache.store.write(key, dump)
@@ -256,21 +244,20 @@ def _confirm(
     """
     if module.absolute().parent.resolve() != source:
         raise ToolError(f"TLA+ module directory changed during verification: {source}")
-    digests = dict(copied)
-    read = {module.name, *search.dependencies}
-    for name in sorted(search.modules - {"PytestTrace"}):
+    for name in sorted(search.standard):
+        # TLC took this module from its jar. A sibling of that name would win now.
         path = source / f"{name}.tla"
-        if path.name not in read:
-            # TLC took a standard module from the jar. A sibling of that name would win now.
-            if path.exists():
-                raise ToolError(f"Unexpected imported module: {path}")
-            continue
+        if path.exists():
+            raise ToolError(f"Unexpected imported module: {path}")
+    digests = dict(copied)
+    for name in sorted({module.name, *search.dependencies}):
+        path = source / name
         try:
             content = path.read_bytes()
             changed = path.stat().st_ctime_ns != before.get(path)
         except OSError as exc:
             raise ToolError(f"Cannot read imported module {path}: {exc}") from exc
-        if changed or sha256(content).hexdigest() != digests.get(path.name):
+        if changed or sha256(content).hexdigest() != digests.get(name):
             raise ToolError(f"Imported module changed during verification: {path}")
 
 

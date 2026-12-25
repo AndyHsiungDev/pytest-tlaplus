@@ -37,7 +37,7 @@ def jar() -> str:
 
     Raises
         MissingTool: the variable is unset or names no file.
-        ToolError: the path is not a regular file or cannot be read.
+        ToolError: the path is not a regular file, cannot be read or holds a path separator.
     """
     configured = os.environ.get("TLA2TOOLS_JAR")
     if not configured:
@@ -46,11 +46,15 @@ def jar() -> str:
         path = Path(configured)
         if not stat.S_ISREG(path.stat().st_mode):
             raise ToolError(_JAR)
-        return str(path.resolve())
+        resolved = str(path.resolve())
     except FileNotFoundError as exc:
         raise MissingTool(_JAR) from exc
     except OSError as exc:
         raise ToolError(f"Cannot access TLA2TOOLS_JAR: {exc}") from exc
+    # Java would split the path there and could load another jar.
+    if os.pathsep in resolved:
+        raise ToolError(f"Move tla2tools.jar. Java cannot load it while its path contains {os.pathsep!r}")
+    return resolved
 
 
 @contextmanager

@@ -1,4 +1,6 @@
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from xml.etree import ElementTree
@@ -98,14 +100,14 @@ Started == x # 0
 
 @pytest.mark.parametrize("damage", [
     "missing value", "missing edge", "dangling target", "invalid rule", "unreachable",
-    "zero initials", "duplicate node", "inconsistent projection",
+    "zero initials", "duplicate node", "inconsistent projection", "invalid escape", "control character",
 ])
 def test_corrupt_graph_is_unresolved(tmp_path, monkeypatch, damage):
     module = tmp_path / "Flag.tla"
     module.write_text(r"""---- MODULE Flag ----
-VARIABLE x
-Init == x = FALSE
-Next == ~x /\ x' = TRUE
+VARIABLES x, note
+Init == x = FALSE /\ note = "a"
+Next == ~x /\ x' = TRUE /\ UNCHANGED note
 Valid == ~x
 ====
 """)
@@ -127,6 +129,8 @@ Valid == ~x
             "zero initials": text.replace(",style = filled", ""),
             "duplicate node": re.sub(r"(?m)^.*style = filled.*$", r"\g<0>\n\g<0>", text),
             "inconsistent projection": text.replace("FALSE, FALSE,", "FALSE, TRUE,"),
+            "invalid escape": text.replace(r'\"a\"', r'\"\\q\"'),
+            "control character": text.replace(r'\"a\"', '\\"a\t\\"'),
         }[damage]
         assert damaged != text
         graph.write_text(damaged)
@@ -258,6 +262,14 @@ def test_present_or_inaccessible_jar_is_not_a_missing_tool(tmp_path, monkeypatch
     with pytest.raises(ToolError) as exc:
         variables(model.module)
     assert not isinstance(exc.value, MissingTool)
+
+
+def test_a_jar_path_that_java_would_split_is_refused(tmp_path, monkeypatch):
+    folder = tmp_path / f"tools.jar{os.pathsep}old"
+    folder.mkdir()
+    monkeypatch.setenv("TLA2TOOLS_JAR", shutil.copy(os.environ["TLA2TOOLS_JAR"], folder))
+    with pytest.raises(ToolError, match=f"path contains '{os.pathsep}'"):
+        variables(gate(tmp_path).module)
 
 
 def test_wrong_tlc_version_is_not_a_missing_tool(tmp_path, monkeypatch):

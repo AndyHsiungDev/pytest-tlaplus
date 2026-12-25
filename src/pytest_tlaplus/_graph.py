@@ -191,7 +191,7 @@ def _components(text: str) -> list[str]:
 
 # A scalar as a label holds it, without a comma, an inner quote or an escape. If every piece
 # between two ", " is one of these, no comma was part of a value.
-_SIMPLE = re.compile(r'-?\d+|TRUE|FALSE|\\"[^"\\,]*\\"')
+_SIMPLE = re.compile(r'-?\d+|TRUE|FALSE|\\"[^"\\,\x00-\x1f]*\\"')
 
 
 def _simple(piece: str) -> str:
@@ -216,6 +216,11 @@ def _node_reader(
     simple = cache(_simple)
 
     @cache
+    def valid(text: str) -> str:
+        _value(text)
+        return text
+
+    @cache
     def projected(field: str, text: str) -> str:
         value = _value(text)
         if isinstance(value, dict):
@@ -234,7 +239,7 @@ def _node_reader(
         try:
             texts = tuple(map(simple, label[2:-2].split(", ")))
         except LookupError:
-            texts = tuple(_components(json.loads(f'"{label}"')))
+            texts = tuple(map(valid, _components(json.loads(f'"{label}"'))))
         if len(texts) != last + len(rules):
             raise ValueError("wrong VIEW arity")
         for field, variable, column in twins:

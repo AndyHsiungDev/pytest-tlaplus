@@ -151,6 +151,19 @@ def test_an_import_that_changes_while_a_process_waits_is_checked_as_it_is_now(tm
     assert len(tlc_runs) == 2
 
 
+@pytest.mark.parametrize("standard", ["Randomization", "Toolbox"])
+def test_a_graph_that_can_differ_between_runs_is_not_kept(tmp_path, folder, tlc_runs, standard):
+    config = gate(tmp_path).config
+    module = tmp_path / "Public.tla"
+    module.write_text(f"---- MODULE Public ----\nEXTENDS Gate, {standard}\n====\n")
+    contract = Contract(module, ("visits",), config=config)
+    with caching(GraphCache(Store(lambda: folder, b""))):
+        for _ in range(2):
+            contract.check(visits(0, 1))
+    assert len(tlc_runs) == 2
+    assert not list(folder.iterdir())
+
+
 def test_other_plugin_code_reads_nothing(tmp_path, folder, tlc_runs, monkeypatch):
     contract = gate(tmp_path)
     check(contract, Store(lambda: folder, b""), 0, 1)
@@ -176,8 +189,12 @@ def test_the_oldest_records_go_first(folder):
     record, = folder.iterdir()
     os.utime(record, (1, 1))
     store = Store(lambda: folder, b"", capacity=record.stat().st_size * 5 // 2)
-    for name in ("new", "newer"):
-        store.write((name,), dump(name))
+    with store.turn(("building",), 1):
+        lock, = folder.glob("*.lock")
+        os.utime(lock, (0, 0))
+        for name in ("new", "newer"):
+            store.write((name,), dump(name))
+        assert lock.exists()
     assert store.read(("old",)) is None
     assert store.read(("new",)).text.endswith("new") and store.read(("newer",)).text.endswith("newer")
 
