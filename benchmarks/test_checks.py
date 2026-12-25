@@ -39,5 +39,5 @@ def test_later_check(benchmark, tla, profile, rows):
     check(rows)
     with measure_tlc() as runs:
         check(rows)
-    assert not runs, "This environment rules out graph reuse. See 'How TLC is used' in docs/runtime.md"
+    assert not runs, "This environment rules out graph reuse. See 'When TLC runs for every check' in docs/runtime.md"
     benchmark(check, rows)

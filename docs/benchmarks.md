@@ -1,8 +1,53 @@
 # Benchmarks
 
-How long does a suite of hundreds of trace-checked tests take, and what does it
-cost in CPU and memory? The [benchmarks](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/benchmarks)
-time the same tests with and without trace checks.
+What do trace checks add to a suite of hundreds of tests? The
+[benchmarks](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/benchmarks)
+run the same 300 tests with and without them.
+
+## Results
+
+Wall time of a whole pytest process:
+
+| Model | Without checks | First session | Later sessions |
+| --- | --- | --- | --- |
+| medium, 492 states | 0.21 s | 0.87 s | 0.38 s |
+| large, 4,945 states | 0.21 s | 0.97 s | 0.42 s |
+| xlarge, 41,986 states | 0.22 s | 1.77 s | 0.67 s |
+
+The first session runs TLC once to build the graph of the model. Later sessions
+[find the graph on disk](runtime.md#where-graphs-are-kept) and start no JVM.
+
+With `-n auto`, so with 11 pytest-xdist workers:
+
+| Model | Without checks | First session | Later sessions |
+| --- | --- | --- | --- |
+| medium, 492 states | 0.70 s | 1.28 s | 0.79 s |
+| large, 4,945 states | 0.69 s | 1.42 s | 0.83 s |
+| xlarge, 41,986 states | 0.69 s | 2.60 s | 1.28 s |
+
+One worker builds the graph while the others wait for it. The tests do little
+more than record a trace, so the workers cost more time than they save. Use
+xdist when the test bodies are slow.
+
+A single check of a trace with 41 observations:
+
+| Model | First check | Later checks |
+| --- | --- | --- |
+| medium, 492 states | 478 ms | 0.26 ms |
+| large, 4,945 states | 570 ms | 0.26 ms |
+| xlarge, 41,986 states | 1,309 ms | 0.26 ms |
+
+CPU time and peak memory of pytest, its workers and every JVM together:
+
+| First / later session | CPU time, serial | Memory, serial | CPU time, `-n auto` | Memory, `-n auto` |
+| --- | --- | --- | --- | --- |
+| without checks | 0.2 s | 37 MB | 2.5 s | 464 MB |
+| medium | 1.1 / 0.4 s | 162 / 41 MB | 4.2 / 3.5 s | 603 / 495 MB |
+| large | 1.2 / 0.4 s | 186 / 50 MB | 4.8 / 4.0 s | 632 / 591 MB |
+| xlarge | 2.1 / 0.7 s | 317 / 112 MB | 10.0 / 8.6 s | 1,231 / 1,239 MB |
+
+Measured on an 11-core Apple Silicon Mac with 36 GB of memory, Python 3.13,
+Java 23 and TLC 1.7.4. Each time is the fastest of at least five runs.
 
 ## The workload
 
@@ -17,16 +62,46 @@ profiles change the constants and therefore the reachable state space.
 | large | 4,945 | 133 |
 | xlarge | 41,986 | 335 |
 
-The plain baseline runs the same test bodies without the marker or the watches.
+Sessions without checks run the same test bodies without the marker or the
+watches.
+
+## What made the difference
+
+| 300 tests, large model | TLC runs | Serial | `-n auto` |
+| --- | --- | --- | --- |
+| Version 0.2.1 | for every test | 374 s | 74 s |
+| [Graphs shared by the tests of a process](https://github.com/AndyHsiungDev/pytest-tlaplus/pull/32) | once per worker | 1.24 s | 2.46 s |
+| Graphs shared on disk, first session | once | 0.97 s | 1.42 s |
+| Graphs shared on disk, later sessions | never | 0.42 s | 0.83 s |
+| Without checks | never | 0.21 s | 0.69 s |
+
+The first row comes from the [baseline](#baseline) below.
+
+- **Reuse.** Tests share the graph of a model instead of running TLC. In a serial
+  run that is more than 99% of the gain.
+- **Shorter JVM runs.** TLC exits as soon as it finishes. Before, it waited about
+  300 ms for an RMI listener thread. SANY and graph builds use only the C1
+  compiler, which finishes short runs sooner and leaves more of the CPU to other
+  workers.
+- **Less parsing.** The plugin keeps the text that TLC printed for each value and
+  checks each distinct text once. It compares a trace as text and works out complete
+  paths only for a report.
+
+Tuning stops here. A later check takes less time than pytest needs to run the
+same test without it, and it no longer depends on the size of the model. Most of
+that time goes into reading the model files again and identifying the tools, which
+keeps an outdated graph from giving a verdict. SANY and TLC take 81% to 99% of a
+first check, depending on the model. To shorten them, a JVM would have to stay
+alive between sessions, or TLC itself would have to change.
 
 ## Baseline
 
 Measured on pytest-tlaplus 0.2.1 (commit 94c3a0e) on an 11-core Apple
 Silicon Mac with 36 GB of memory, Python 3.13, Java 23 and TLC 1.7.4. Every
 run passed all of its tests. Each figure comes from one run. Latency, CPU and
-memory columns come from the largest run in each row. All tables on this page come
-from an [earlier runner](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/0d4b198/benchmarks)
-that also recorded each test.
+memory columns come from the largest run in each row. An
+[earlier runner](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/0d4b198/benchmarks)
+measured this section and also recorded each test.
 
 ### Serial
 
@@ -68,52 +143,6 @@ tests. Eleven workers give a 5 to 5.7 times speedup. Each test takes about
 twice as long as in a serial run, mostly because TLC startup grows from 314 ms
 to about 900 ms when eleven JVMs compete for the cores.
 
-## With graph reuse
-
-Three changes remove most of the fixed cost. A session builds each graph once
-and later tests reuse it (see [how TLC is used](runtime.md#how-tlc-is-used)).
-TLC exits as soon as it finishes instead of waiting about 300 ms for an RMI
-listener thread. Trace graph builds and SANY use only the C1 compiler, which
-finishes short runs sooner and keeps xdist workers from competing for C2
-compiler threads.
-
-Each column adds one change, on the same machine. The last column adds the
-safety checks that the final cache keeps: reusable builds from a copy of the
-model's modules, Java overrides and JVM options in the key, and read-only graphs. Every run passed all of its tests.
-Each figure is the median of two runs.
-
-| Large profile | Baseline | Graph reuse | Prompt TLC exit | C1 graph builds | Final |
-| --- | --- | --- | --- | --- | --- |
-| 300 tests, serial | 374 s | 2.0 s | 1.5 s | 1.4 s | 1.4 s |
-| 500 tests, `-n auto` | 123 s | 4.1 s | 3.9 s | 2.8 s | 2.9 s |
-| Per test p50, serial | 1,246 ms | 1.1 ms | 1.1 ms | 1.1 ms | 1.1 ms |
-| First test, serial | 1,246 ms | 1,220 ms | 770 ms | 640 ms | 690 ms |
-
-### Serial
-
-| Profile | 100 / 300 / 500 tests | Per test p50 | First test | CPU time at 500 | Peak RSS |
-| --- | --- | --- | --- | --- | --- |
-| medium | 0.9 s / 1.3 s / 1.7 s | 1.0 ms | 540 ms | 1.5 s | 150 MB |
-| large | 1.1 s / 1.4 s / 1.8 s | 1.1 ms | 690 ms | 1.8 s | 190 MB |
-| xlarge | 2.7 s / 3.7 s / 4.6 s | 4.1 ms | 1,940 ms | 4.8 s | 320 MB |
-
-The plain baseline takes 0.3 s, 0.7 s and 1.1 s for the same test counts.
-Only the first test runs TLC. On xlarge most of that first test is decoding
-the 41,986-state graph in Python.
-
-### Parallel with pytest-xdist
-
-| Profile | 100 / 300 / 500 tests with `-n auto` | CPU time at 500 | Peak RSS |
-| --- | --- | --- | --- |
-| medium | 2.3 s / 2.4 s / 2.6 s | 18 s | 1.5 GB |
-| large | 2.7 s / 2.7 s / 2.9 s | 22 s | 1.7 GB |
-| xlarge | 5.0 s / 5.4 s / 5.7 s | 51 s | 3.6 GB |
-
-Every worker builds the graph itself, so eleven builds start together and the
-first test of each worker takes about 1.8 s on large. For this workload a
-serial run is now faster than xdist. Use xdist when the test bodies themselves
-are slow.
-
 ## Run it
 
 ```sh
@@ -122,8 +151,7 @@ export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
 python -m pytest benchmarks -k "large and not xlarge"
 ```
 
-The benchmarks use [pytest-benchmark](https://pytest-benchmark.readthedocs.io/). Each
-table puts a checked session of 300 tests next to the same tests without checks. Leave
+The benchmarks use [pytest-benchmark](https://pytest-benchmark.readthedocs.io/). Leave
 out `-k` to run all three profiles. The
 [benchmark README](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/benchmarks/README.md)
 shows how to compare two revisions and how to read CPU time and memory.
