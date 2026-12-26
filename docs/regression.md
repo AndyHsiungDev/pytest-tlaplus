@@ -259,7 +259,9 @@ rows, writers and patches, including during shrinking. It checks the trace
 before returning to Hypothesis. A mismatch can therefore shrink to a concrete
 input. Keep the minimized case for deterministic [replay](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/replay.json).
 
-Set `deadline=None` because each example starts TLC. The example suppresses
+Set `deadline=None`. The first example may have to wait for TLC, which takes longer than
+the 200 ms that Hypothesis allows by default. Later examples
+[reuse the result](runtime.md#when-a-graph-is-reused). The example suppresses
 `HealthCheck.function_scoped_fixture` specifically for `tla`. Pytest still
 creates other function-scoped fixtures only once per test. Use factories
 or context managers inside the body to reset storage and other resources.
