@@ -9,13 +9,17 @@ provides a complete SQLite example and runnable negative controls.
 
 ## Set up the project
 
-These commands use the repository version of pytest-tlaplus, Python 3.11+, pytest 8+, Java on
-`PATH` and [TLA+ tools 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
-Until the release is available, install from the repository with
-`python -m pip install git+https://github.com/AndyHsiungDev/pytest-tlaplus.git@main`.
-For a released version, use `python -m pip install 'pytest-tlaplus>=0.2.0'`
-or `uv add --dev 'pytest-tlaplus>=0.2.0'`. In a uv project, prefix the
+You need Python 3.11+, pytest 8+, Java on `PATH` and
+[TLA+ tools 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
+Install the plugin with `python -m pip install 'pytest-tlaplus>=0.3.0'`
+or `uv add --dev 'pytest-tlaplus>=0.3.0'`. In a uv project, prefix the
 following Python and plugin commands with `uv run`.
+
+The [latest docs](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/) follow the
+repository, the [stable docs](https://pytest-tlaplus.readthedocs.io/en/stable/existing-project/)
+the newest version on PyPI. To use a change that the [changelog](release-notes.md) lists as
+unreleased, install from the repository with
+`python -m pip install git+https://github.com/AndyHsiungDev/pytest-tlaplus.git@main`.
 
 Run the commands below from the root of your application. To follow along
 with the sample, copy [the order project](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples/order/project)

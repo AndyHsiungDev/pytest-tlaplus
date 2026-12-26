@@ -1,6 +1,6 @@
 # Model compatibility
 
-Use the project's active environment with pytest-tlaplus 0.2.0 or later, Java and a trusted TLA+ tools 1.7.4 JAR at `TLA2TOOLS_JAR`. Check for an installed wheel before installing with pip or `uv add --dev pytest-tlaplus`.
+Use the project's active environment with pytest-tlaplus 0.3.0 or later, Java and a trusted TLA+ tools 1.7.4 JAR at `TLA2TOOLS_JAR`. Check for an installed wheel before installing with pip or `uv add --dev pytest-tlaplus`.
 
 ```sh
 pytest-tlaplus init --model specs/Order.tla --dry-run
