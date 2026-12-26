@@ -4,7 +4,7 @@ import json
 import re
 from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from . import _tlc, _tools
 from ._config import TraceConfig
 from ._projection import Projection, Scalar, literal
-from ._tlc import Search
+from ._tlc import PropertyViolation, Search
 from ._tools import ToolError
 from ._watch import Revision
 
@@ -66,6 +66,8 @@ class Graph:
     initial: frozenset[str]
     edges: Mapping[str, tuple[tuple[str, str], ...]]
     dependencies: Mapping[str, str]
+    # The path that TLC found to a state that breaks an invariant. The graph can lack that state.
+    violation: Steps | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
@@ -92,7 +94,7 @@ class Graph:
 
     def __reduce__(self):
         # Read-only mappings cannot be pickled, and exceptions carry graphs.
-        return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies))
+        return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies), self.violation)
 
 
 def _declarations(xml: str, name: str) -> tuple[str, ...]:
@@ -304,6 +306,32 @@ _NODE = re.compile(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?')
 _EDGE = re.compile(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];')
 
 
+# The search summary follows the last state.
+_STEP = re.compile(r"\d+: <(\w+) [^\n]*>\n(.+?)(?:\n\d+ states generated, .*)?", re.S)
+
+
+def _steps(states: tuple[str, ...], read: Callable[[str], Node]) -> Steps | None:
+    """
+    Reads a counterexample whose states are printed as their view, like the graph labels.
+
+    Raises
+        ToolError: a state cannot be read, or the last one breaks no rule.
+    """
+    steps = []
+    for state in states:
+        step = _STEP.fullmatch(state.strip())
+        try:
+            if not step:
+                raise ValueError("expected an action and a state")
+            # A graph label is the same text with escapes.
+            steps.append((step[1] if steps else None, read(json.dumps(step[2])[1:-1])))
+        except ValueError as exc:
+            raise ToolError(f"Invalid TLC counterexample: {exc}") from exc
+    if steps and not steps[-1][1].failed:
+        raise ToolError("Invalid TLC counterexample: no broken rule")
+    return tuple(steps) or None
+
+
 def decode(
     dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...], *, bounded: bool = False,
 ) -> Graph:
@@ -344,7 +372,7 @@ def decode(
         raise ToolError("Unknown TLC graph endpoint")
     graph = Graph(nodes, frozenset(initial), {
         k: tuple(dict.fromkeys(group)) for k, group in edges.items()
-    }, search.dependencies)
+    }, search.dependencies, _steps(search.counterexample, read))
     reachable, depth = _reachable(graph, set())
     if reachable != nodes.keys() or depth != search.depth:
         raise ToolError("Inconsistent TLC graph reachability or depth")
@@ -364,13 +392,25 @@ def export(
         ToolError: SANY or TLC gives no complete answer, or a module changed while TLC ran.
     """
     names = names or variables(module, timeout=timeout)
-    try:
-        (work / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
-        (work / "PytestTrace.cfg").write_text(f"{settings.behavior}VIEW PTview\n")
-        search = _tlc._run(module, work, "PytestTrace", None,
-                           "-view", "-dump", "dot,actionlabels", "graph.dot",
+
+    def explore(folder: Path, checked: tuple[str, ...]) -> Dump:
+        (folder / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
+        (folder / "PytestTrace.cfg").write_text(
+            f"{settings.behavior}VIEW PTview\n" + "".join(f"INVARIANT {name}\n" for name in checked))
+        search = _tlc._run(module, folder, "PytestTrace", None,
+                           "-view", "-dump", "dot,actionlabels", "graph.dot", checked=bool(checked),
                            timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
-        return Dump(names, search, (work / "graph.dot").read_text())
+        return Dump(names, search, (folder / "graph.dot").read_text())
+
+    try:
+        try:
+            return explore(work, settings.checked)
+        except PropertyViolation as exc:
+            # TLC stops there, but the trace still needs a verdict from the whole graph.
+            whole = work / "whole"
+            whole.mkdir()
+            dump = explore(whole, ())
+            return dump._replace(search=replace(dump.search, counterexample=exc.states))
     except (OSError, UnicodeError) as exc:
         raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
 
@@ -436,6 +476,8 @@ def counterexample(graph: Graph, required: frozenset[str]) -> Steps | None:
 
 def _shortest(graph: Graph, required: frozenset[str]) -> Steps | None:
     nodes = graph.nodes
+    if graph.violation:
+        return graph.violation
     if not any(node.failed & required for node in nodes.values()):
         return None
     # The order follows state contents, because fingerprints differ between runs.

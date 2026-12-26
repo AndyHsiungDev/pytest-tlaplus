@@ -106,6 +106,8 @@ class Verification:
 
         outcome.profile = profile
         outcome.kind = result.kind
+        if result.rejection:
+            outcome.bounds = result.rejection.get("bounds", outcome.bounds)
         if self.collect:
             outcome.diagnostics.append(self._describe(result, recording, profile))
             self._coverage(result, profile)

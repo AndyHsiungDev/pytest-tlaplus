@@ -32,6 +32,7 @@ class Key(NamedTuple):
     tools: tuple
     behavior: str
     bounds: tuple[str, ...]
+    checked: tuple[str, ...]
     fields: tuple[str, ...]
     rules: tuple[str, ...]
 
@@ -159,7 +160,7 @@ def identify(
                 return None
             # The requested name, not the target of a link, so SANY still checks the module name.
             return Key(module.name, sources, tools, settings.behavior, settings.bounds,
-                       tuple(fields), tuple(rules))
+                       settings.checked, tuple(fields), tuple(rules))
     return None
 
 
@@ -183,8 +184,8 @@ def load(
     store = cache.store
     graph = cache.get(key) or _restore(store, key)
     if graph is None:
-        # SANY and TLC can take `timeout` seconds each.
-        with store.turn(key, 2 * timeout) if store else nullcontext() as waited:
+        # SANY and TLC can take `timeout` seconds each, and TLC runs again for a broken model.
+        with store.turn(key, 3 * timeout) if store else nullcontext() as waited:
             if not waited:
                 graph = _restore(store, key)
                 if graph is None:

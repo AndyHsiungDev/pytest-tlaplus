@@ -150,8 +150,8 @@ TraceMismatch: Lock: no matching TLA+ path at observation 6
   No legal alternatives
 ```
 
-Shorten the trace or raise the bound. Every rejected step of a constrained model shows
-this line, so it does not prove that the bound is the reason.
+Shorten the trace or raise the bound. The line appears whenever a constrained model has no
+matching step, so it does not prove that the bound is the reason.
 
 ## Labeling an action
 

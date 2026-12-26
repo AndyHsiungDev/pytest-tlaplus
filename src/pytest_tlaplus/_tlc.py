@@ -41,7 +41,7 @@ class Search:
 
 def _read_search(
     result: subprocess.CompletedProcess, invariant: str | None, dependencies: dict[str, str],
-    *, violation: str | None = None, workers: int = 1,
+    *, violation: str | None = None, workers: int = 1, bounded: bool = False,
 ) -> Search:
     output = result.stdout
     lines = output.splitlines()
@@ -92,16 +92,20 @@ def _read_search(
         ]
         if completed or errors != expected or not initial or len(states) < 2:
             raise invalid
-        # Other workers can finish a deeper level before TLC stops for the violation.
-        if depth < len(states) or (workers == 1 and depth != len(states)):
+        # The depth leaves out a last state that a constraint excludes. Other workers can
+        # finish a deeper level before TLC stops for the violation.
+        if depth < len(states) - bounded or (workers == 1 and depth > len(states)):
             raise invalid
         for index, state in enumerate(states, start=1):
-            assignment = re.search(r"^(?:/\\ )?\w+ = .+", state, re.M)
-            if not state.startswith(f"{index}: <") or not assignment:
+            if not state.startswith(f"{index}: <") or not _STATE.search(state):
                 raise invalid
     else:
         raise invalid
     return Search(initial, generated_initial, depth, generated, distinct, states, dependencies)
+
+
+# The variables of a state, or its view.
+_STATE = re.compile(r"^(?:(?:/\\ )?\w+ = .+|\{ ?<<.+)", re.M)
 
 
 class PropertyViolation(AssertionError):
@@ -109,8 +113,20 @@ class PropertyViolation(AssertionError):
 
     result = None
 
+    def __init__(self, message: str, states: tuple[str, ...] = ()):
+        super().__init__(message)
+        # As TLC numbers and prints them.
+        self.states = states
 
-def _standalone_failure(result: subprocess.CompletedProcess, config: Path, workers: int):
+
+def _raise_violation(result: subprocess.CompletedProcess, config: str, workers: int) -> None:
+    """
+    Returns if the result is anything else than a complete counterexample.
+
+    Raises
+        PropertyViolation: the model breaks a property. The exception holds the states.
+        ToolError: the counterexample is not complete.
+    """
     output = result.stdout
     errors = [line for line in output.splitlines() if line.startswith("Error:")]
     complete = re.search(r"^Finished in .+ at \([^)]+\)\s*\Z", output, re.M)
@@ -121,24 +137,23 @@ def _standalone_failure(result: subprocess.CompletedProcess, config: Path, worke
             r"Invariant \w+ is violated by the initial state:", heading
         ) and len(errors) == 1:
             state = output.split(first, 1)[1].split("Finished in ")[0].strip()
-            if re.search(r"^(?:/\\ )?\w+ = .+", state, re.M):
-                raise PropertyViolation(f"{heading}\nState 1: <Initial predicate>\n{state}")
+            if _STATE.search(state):
+                state = f"1: <Initial predicate>\n{state}"
+                raise PropertyViolation(f"{heading}\nState {state}", (state,))
         if result.returncode == 13 and errors == [
             "Error: Temporal properties were violated.",
             "Error: The following behavior constitutes a counter-example:",
         ] and "State 1: <" in output:
-            names = re.findall(r"^ *PROPERT(?:Y|IES)\s+(\w+)", config.read_text(), re.M)
+            names = re.findall(r"^ *PROPERT(?:Y|IES)\s+(\w+)", config, re.M)
             if len(names) == 1:
                 heading += f" ({names[0]})"
             raise PropertyViolation(heading + "\nState 1: <" + output.split("State 1: <", 1)[1])
         if (result.returncode == 11 and heading == "Deadlock reached.") or (
             result.returncode == 12 and re.fullmatch(r"Invariant \w+ is violated\.", heading)
         ):
-            search = _read_search(result, None, {}, violation=first, workers=workers)
+            search = _read_search(result, None, {}, violation=first, workers=workers, bounded="CONSTRAINT" in config)
             states = "".join(f"State {state}" for state in search.counterexample)
-            raise PropertyViolation(f"{heading}\n{states.rstrip()}")
-    raise ToolError(f"Unresolved standalone check (exit {result.returncode}). "
-                    "Check the model and configuration with TLC", transcript=output)
+            raise PropertyViolation(f"{heading}\n{states.rstrip()}", search.counterexample)
 
 
 def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int = 1) -> Search:
@@ -162,9 +177,17 @@ _REFUSAL = re.compile(r"^(?:Error)?: ((?:[^\n]*configuration file|Assumption lin
 
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
-    standalone: bool = False, timeout: float = 30, workers: int = 1,
+    standalone: bool = False, checked: bool = False, timeout: float = 30, workers: int = 1,
     revisions: dict[Path, Revision] | None = None, jvm: tuple[str, ...] = (),
 ) -> Search:
+    """
+    Runs TLC on `name` in `work`. `invariant` is one that the model may break. A run is
+    `standalone` with the project's configuration, and `checked` if that names invariants.
+
+    Raises
+        PropertyViolation: a standalone or checked run finds a counterexample.
+        ToolError: TLC gives no complete answer, or a module changed while it ran.
+    """
     if revisions is None:
         revisions = _snapshot(module)
     result, measurement = _tools.tlc(
@@ -174,9 +197,14 @@ def _run(
     if result.returncode and (refusal := _REFUSAL.search(result.stdout)):
         raise ToolError(f"TLC cannot check {module.stem}. {refusal[1]}", transcript=result.stdout)
     dependencies, standard = _dependencies(result.stdout, module, work, name, revisions)
-    if standalone and result.returncode:
-        _standalone_failure(result, work / f"{name}.cfg", workers)
-    search = replace(_read_search(result, invariant, dependencies), standard=standard)
+    config = (work / f"{name}.cfg").read_text("utf-8", errors="replace")
+    if result.returncode and (standalone or checked):
+        _raise_violation(result, config, workers)
+    if result.returncode and standalone:
+        raise ToolError(f"Unresolved standalone check (exit {result.returncode}). "
+                        "Check the model and configuration with TLC", transcript=result.stdout)
+    search = _read_search(result, invariant, dependencies, bounded="CONSTRAINT" in config)
+    search = replace(search, standard=standard)
     runs = timing._runs.get()
     if runs is not None:
         if measurement is None:

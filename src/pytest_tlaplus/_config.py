@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-_TOKEN = re.compile(r'\\\*[^\n]*|\(\*|"(?:[^"\\\n]|\\.)*"|<-|[A-Za-z0-9_]+|\S')
+# TLC does not know any other white space.
+_TOKEN = re.compile(r'\\\*[^\n]*|\(\*|"(?:[^"\\\n]|\\.)*"|<-|[A-Za-z0-9_]+|[^ \t\n]')
 _COMMENT = re.compile(r"\(\*|\*\)")
 _NAME = re.compile(r"[A-Za-z0-9_]*[A-Za-z][A-Za-z0-9_]*")
 _CONSTANT = re.compile(r'".*"|<-|[A-Za-z0-9_]+|[=(){}\[\],!]')
@@ -33,6 +34,14 @@ class TraceConfig:
     invariants: tuple[str, ...] = ()
     digest: str | None = None
 
+    @property
+    def checked(self) -> tuple[str, ...]:
+        """
+        The invariants that TLC itself has to check. It checks the states just outside a
+        constraint too, but it does not export them.
+        """
+        return self.invariants if self.bounds else ()
+
 
 def _tokens(text: str) -> Iterator[tuple[int, str]]:
     """
@@ -54,6 +63,10 @@ def _tokens(text: str) -> Iterator[tuple[int, str]]:
         raise EOFError("unfinished comment")
 
 
+def _shown(token: str) -> str:
+    return token if token.isprintable() else f"U+{ord(token):04X}"
+
+
 def read_config(path: Path) -> TraceConfig:
     """
     Reads the sections of a configuration. TLC judges what they say, but it silently ignores
@@ -67,7 +80,8 @@ def read_config(path: Path) -> TraceConfig:
 
     try:
         content = path.read_bytes()
-        text = content.decode("utf-8")
+        # TLC ends a line at each of these.
+        text = re.sub(r"\r\n?", "\n", content.decode("utf-8"))
     except (OSError, UnicodeError) as exc:
         raise ValueError(f"Cannot read {path}: {exc}") from exc
 
@@ -79,7 +93,7 @@ def read_config(path: Path) -> TraceConfig:
             elif sections:
                 sections[-1][1].append((line, token))
             else:
-                raise unsupported(token)
+                raise unsupported(_shown(token))
     except EOFError as exc:
         raise unsupported("comment") from exc
 
@@ -90,7 +104,7 @@ def read_config(path: Path) -> TraceConfig:
             raise unsupported(key)
         for line, token in values:
             if not (_CONSTANT if key in _CONSTANTS else _NAME).fullmatch(token):
-                raise unsupported(key, f"Unexpected {token} on line {line + 1}")
+                raise unsupported(key, f"Unexpected {_shown(token)} on line {line + 1}")
             names[key].append(token)
     for key, tokens in sections:
         if key in _SHAPING:

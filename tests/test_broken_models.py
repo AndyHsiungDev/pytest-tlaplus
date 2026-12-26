@@ -1,10 +1,12 @@
 """A model that breaks an invariant of its own configuration cannot vouch for a trace."""
 
 import json
+import re
 
 import pytest
 
-from pytest_tlaplus import Contract, PropertyViolation
+from pytest_tlaplus import Contract, PropertyViolation, _tools
+from pytest_tlaplus._reuse import GraphCache, caching
 from pytest_tlaplus.coverage import explore
 from tests.test_models import project, run
 
@@ -104,7 +106,7 @@ def test_no_scenario_passes_against_a_broken_model(request, project, kind, model
     assert output.count("PropertyViolation: ") >= cases if model == "broken" else "TLA+ models" not in output
 
 
-def test_a_generated_test_fails_without_a_search_for_a_smaller_example(broken):
+def test_a_generated_test_names_the_model(broken):
     pytest.importorskip("hypothesis")
     write_test(broken, PAY, arguments="tla, case", marks="""
 from hypothesis import HealthCheck, given, settings, strategies as st
@@ -161,3 +163,99 @@ Few == at # 9
   Down     at = 2, seen = {2, 3}
   Down     at = 1, seen = {1, 2, 3}
 """ in message
+
+
+COUNT = r"""---- MODULE Count ----
+EXTENDS Naturals
+VARIABLES n, log
+Init == n = 0 /\ log = {}
+Pair == n \in {0, 4} /\ log = {}
+Up == n' = n + 1 /\ log' = log \cup {[count |-> n', note |-> "long enough for TLC to wrap the value"]}
+Next == Up
+Small == n < 3
+Smaller == n' < 3
+Never3 == n # 3
+Never4 == n # 4
+====
+"""
+
+
+@pytest.fixture
+def count(tmp_path, monkeypatch):
+    """Declares a contract for the Count model, and counts the runs of TLC in `count.runs`."""
+    runs, original = [], _tools.tlc
+    monkeypatch.setattr(_tools, "tlc", lambda *args, **kwargs: runs.append(args) or original(*args, **kwargs))
+
+    def declare(rule, bound="CONSTRAINT Small", *, init="Init", invariants=()):
+        (tmp_path / "Count.tla").write_text(COUNT)
+        config = tmp_path / f"{rule or 'Plain'}.cfg"
+        config.write_text(f"INIT {init}\nNEXT Next\n{bound}\nCHECK_DEADLOCK FALSE\nINVARIANTS {rule}\n")
+        return Contract(tmp_path / "Count.tla", ("n",), invariants, config=config)
+
+    declare.runs = runs
+    return declare
+
+
+# TLC checks the states just outside a constraint, although it neither explores nor exports them.
+@pytest.mark.parametrize("bound", ["CONSTRAINT Small", "ACTION_CONSTRAINT Smaller"])
+def test_a_state_just_outside_a_bound_can_break_the_model(count, bound):
+    entry = '[count |-> {}, note |-> "long enough for TLC to wrap the value"]'
+    with pytest.raises(PropertyViolation) as caught:
+        count("Never3", bound).check([dict(n=0), dict(n=1)])
+    first, initial, *steps, _ = str(caught.value).split("\n")
+    assert first == "Count: the model can reach a state that breaks Never3, which Never3.cfg requires"
+    assert initial == "  Initial  log = {}, n = 0"
+    # TLC adds spaces when it wraps a value.
+    assert [re.sub(r"(?<=[{[]) | (?=[]}])", "", step) for step in steps] == [
+        f"  Up       log = {{{', '.join(map(entry.format, range(1, n + 1)))}}}, n = {n}" for n in (1, 2, 3)]
+    count("Never4", bound).check([dict(n=0), dict(n=1)])
+
+
+def test_an_excluded_initial_state_can_break_the_model(count):
+    with pytest.raises(PropertyViolation, match="breaks Never4, which") as caught:
+        count("Never4", init="Pair").check([dict(n=0), dict(n=1)])
+    assert str(caught.value).split("\n")[1:-1] == ["  Initial  log = {}, n = 4"]
+
+
+def test_only_a_broken_model_needs_a_second_run(count):
+    rows = [dict(n=0), dict(n=1)]
+    with caching(GraphCache()):
+        for _ in range(2):
+            count("Never4").check(rows)
+        assert len(count.runs) == 1
+        for _ in range(2):
+            with pytest.raises(PropertyViolation):
+                count("Never3").check(rows)
+        assert len(count.runs) == 3
+
+
+def test_a_kept_graph_belongs_to_the_configuration_that_names_the_invariant(count):
+    rows = [dict(n=0), dict(n=1)]
+    with caching(GraphCache()):
+        count("", invariants=("Never3",)).check(rows)
+        with pytest.raises(PropertyViolation):
+            count("Never3").check(rows)
+
+
+def test_both_checks_and_later_sessions_report_a_state_outside_a_bound(tmp_path, count):
+    count("Never3")
+    (tmp_path / "pytest-tlaplus.toml").write_text("""
+[models.count]
+module = "Count.tla"
+config = "Never3.cfg"
+[models.count.trace]
+fields = ["n"]
+""")
+    (tmp_path / "test_count.py").write_text("""
+import pytest
+
+@pytest.mark.tla("count")
+def test_up(tla):
+    tla.observe(n=0)
+    tla.observe(n=1)
+""")
+    output = run(tmp_path, "--tla-model-check", ok=False)
+    assert "count PropertyViolation: Invariant Never3 is violated." in output and "/\\ n = 3" in output
+    reports = [run(tmp_path, "--tla-report=result.json" if fresh else "-q", ok=False) for fresh in (True, False)]
+    sections = {text[text.index("= TLA+ models ="):].partition("  Correct the model")[0] for text in reports}
+    assert len(sections) == 1 and "n = 3\n" in sections.pop()

@@ -1,5 +1,6 @@
 """Trace checks of a model as its author runs it in TLC, without changes to its configuration."""
 
+import json
 import re
 
 import pytest
@@ -47,7 +48,7 @@ def lock(tmp_path):
     """Declares a contract for the Lock model, with changes to its text or configuration."""
     def declare(*fields, model=MODEL, config=CONFIG):
         (tmp_path / "Lock.tla").write_text(model)
-        (tmp_path / "Lock.cfg").write_text(config)
+        (tmp_path / "Lock.cfg").write_text(config, "utf-8")
         return Contract(tmp_path / "Lock.tla", fields or ("held", "uses"), config=tmp_path / "Lock.cfg")
     return declare
 
@@ -126,11 +127,31 @@ def test_a_configuration_that_tlc_would_read_only_in_part_is_refused(lock, text,
         lock(config=text)
 
 
+# TLC takes these for the end of the text, although they look like white space.
+@pytest.mark.parametrize(("character", "name"), [
+    ("\N{NO-BREAK SPACE}", "U+00A0"), ("\N{EM SPACE}", "U+2003"), ("\f", "U+000C"), ("\v", "U+000B"),
+])
+def test_invisible_characters_cannot_hide_the_rest_of_a_configuration(lock, character, name):
+    with pytest.raises(ValueError, match=re.escape(f"INVARIANTS. Unexpected {name} on line 11")):
+        lock(config=CONFIG.replace("  KnownOwner", f" {character}KnownOwner"))
+
+
+@pytest.mark.parametrize("end", ["\r", "\r\n"])
+def test_a_line_comment_ends_where_tlc_ends_it(lock, tmp_path, end):
+    config = CONFIG.replace("INVARIANTS", "\\* rules\nINVARIANTS").replace("\n", end)
+    contract = lock(config=config)
+    (tmp_path / "Lock.cfg").write_bytes(config.encode())
+    contract = Contract(contract.module, contract.fields, config=contract.config)
+    assert contract._settings.invariants == ("KnownOwner",) and contract._settings.bounds == ("Small", "Growing")
+    contract.check(rows((False, 0), (True, 1)))
+
+
 def test_a_mutant_is_checked_within_the_bounds_of_the_model(lock, tmp_path):
     from pytest_tlaplus._tlc import violates
 
-    contract = lock()
+    contract = lock(model=MODEL.replace("held ==", "JustOutside == uses # Max + 1\nheld =="))
     assert not violates(contract.module, "KnownOwner", contract._settings)
+    assert violates(contract.module, "JustOutside", contract._settings)
 
 
 def test_a_model_value_is_observed_as_its_name(lock):
@@ -191,3 +212,28 @@ def test_initial_states_beyond_a_constraint_give_no_verdict(lock):
     contract = lock(model=MODEL.replace("Small == uses <= Max", "Small == uses > Max"))
     with pytest.raises(ToolError, match="no initial states"):
         contract.check(rows((False, 0), (True, 1)))
+
+
+def test_credit_for_a_fault_names_the_bound_that_may_have_rejected_it(tmp_path):
+    (tmp_path / "Lock.tla").write_text(MODEL)
+    (tmp_path / "Lock.cfg").write_text(CONFIG)
+    (tmp_path / "test_lock.py").write_text("""
+from pathlib import Path
+import pytest
+from pytest_tlaplus import Contract, Fault, Scenario
+
+LOCK = Path(__file__).with_name("Lock.tla")
+SKIP = Fault("skip", 2, lambda rows: rows[1]["uses"] == 2)
+CONTRACT = Contract(LOCK, ("held", "uses"), config=LOCK.with_suffix(".cfg"),
+                    scenarios=(Scenario("take", lambda rows: rows[1]["held"], (SKIP,)),))
+
+@pytest.mark.tla(CONTRACT, scenario="take")
+def test_take(tla, tla_fault):
+    tla.observe(held=False, uses=0)
+    tla.observe(held=True, uses=2 if tla_fault else 1)
+""")
+    output = run(tmp_path, "--tla-report=result.json")
+    note = "Small, Growing may be the reason for the rejection"
+    assert f"test_take[skip]  ({note})" in output and output.count(note) == 1
+    report = json.loads((tmp_path / "result.json").read_text())
+    assert [entry["reason"] for entry in report["obligations"]] == ["", note]

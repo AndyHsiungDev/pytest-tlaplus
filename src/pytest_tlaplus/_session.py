@@ -94,6 +94,8 @@ class Outcome:
     inputs: dict[str, int] | None = None
     missing_tool: bool = False
     violation: str | None = None
+    # The constraints of the model that may be the only reason why it rejects a fault.
+    bounds: list[str] = field(default_factory=list)
 
     def revoke(self) -> None:
         """
@@ -219,6 +221,8 @@ def finish(run: Run, *, stopped: bool = False, policy: Policy = Policy()) -> Ver
             status, reason = statuses.get(node, ("NOT SELECTED", "Outside the current selection"))
             if status == "KNOWN VIOLATION":
                 reason = group.violates
+            elif status == "PASS" and results[node].bounds:
+                reason = f"{', '.join(results[node].bounds)} may be the reason for the rejection"
             if status in _CREDIT:
                 verified += 1
             elif status == "NOT SELECTED":
@@ -366,6 +370,7 @@ def _validate(node: Node, outcome: Outcome, case) -> None:
         _require(phase.status in ("passed", "failed", "skipped"))
         _require(isinstance(phase.reason, str) and type(phase.wasxfail) is bool)
     _require(type(outcome.missing_tool) is bool)
+    _require(_names(outcome.bounds))
     _require(outcome.violation is None or _name(outcome.violation) and outcome.kind is None)
     if outcome.failures:
         _require(outcome.kind is None and outcome.phases["call"].status != "passed")

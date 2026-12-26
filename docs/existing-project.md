@@ -216,12 +216,14 @@ contract without `config` uses the operators `Init` and `Next`.
 | `SYMMETRY`, `VIEW` | Ignored, because they merge states that an observation can tell apart. The trace check may explore more states than TLC reports |
 | Anything else, such as `ALIAS` or `POSTCONDITION` | Refused, because TLC 1.7.4 does not know it |
 
-Comments work as in TLC, `\* to the end of the line` and `(* nested *)`. If TLC would
-silently ignore a part of the file, the check refuses the file and names the line.
+Comments work as in TLC, `\* to the end of the line` and `(* nested *)`. TLC silently
+ignores the rest of a file after a character that it does not know, such as `$` or a
+no-break space. A trace check refuses such a file and names the character and its line.
 
 Keep imported modules beside the model. That includes add-ons such as the TLA+ Community
 Modules, which are not part of `tla2tools.jar`. Do not use the
-[reserved names](runtime.md#supported-input).
+[reserved names](runtime.md#supported-input). An operator that the `.cfg` names cannot be
+`LOCAL`, because the generated module extends yours.
 
 ### Observe a model value
 
@@ -284,7 +286,8 @@ name the operator as a field.
 ### When the model breaks its own rule
 
 If any reachable state breaks an invariant that the `.cfg` names, no trace check of that
-model passes, even if the trace itself never reaches the state. To see it, replace
+model passes, even if the trace itself never reaches the state. As in TLC, that includes
+the states just outside a `CONSTRAINT`. To see it, replace
 `INVARIANT PaymentBeforeShipping` with `INVARIANT NeverShip` in `specs/Order.cfg`. A test
 that only pays the order then fails.
 

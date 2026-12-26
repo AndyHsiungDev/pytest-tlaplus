@@ -79,6 +79,9 @@ It still counts them as generated.
   the model. The rejection then names the constraints, because the model may allow the
   step in principle.
 
+- A fault challenge can pass because of a bound alone. The plugin cannot tell without
+  another run, so it keeps the credit and names the constraints next to it.
+
 The alternative is to explore one step beyond the bounds, so that a rejection could say
 for certain which case it is. That makes TLC evaluate the next-state action on states
 where the model never promised it is defined, so a model that TLC accepts could fail.
@@ -108,6 +111,10 @@ own author ruled out.
 
 - The graph already holds the answer, so there is no further TLC run. Reuse the result
   with the graph.
+- TLC also checks the states just outside a constraint, which the graph lacks. For a
+  constrained model, let TLC check the invariants of the `.cfg` while it builds the graph.
+  A healthy model still needs one run. If TLC finds a violation, keep its path and run it
+  again without the invariants, because the trace still needs a verdict.
 - Judge the trace first. A mismatch, a missed scenario or a failed test body keeps its
   own message. Only a check that would have passed, including a fault challenge and a
   known violation, fails with `PropertyViolation`, the name that `--tla-model-check`
@@ -131,7 +138,9 @@ table is therefore the way to keep a known violation.
 - Models whose reachable states cannot be enumerated within the timeout.
 - Imported modules that are neither beside the model nor in the TLA+ tools.
 - Walking the model to generate tests. That is the next step and gets its own design.
-- The scaffolding skill keeps writing its wrappers. They remain valid.
+- New features of the scaffolding skill. It writes an adapter only if a trace check cannot
+  read the model itself, so it now needs one for structured variables only. Adapters from
+  earlier runs remain valid. `--check` reports the tests that used one as stale once.
 
 ## Acceptance
 
