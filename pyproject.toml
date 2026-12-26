@@ -31,6 +31,7 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/AndyHsiungDev/pytest-tlaplus"
 Documentation = "https://pytest-tlaplus.readthedocs.io/en/latest/"
+Changelog = "https://pytest-tlaplus.readthedocs.io/en/latest/release-notes/"
 Examples = "https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/examples"
 Contributing = "https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/CONTRIBUTING.md"
 Source = "https://github.com/AndyHsiungDev/pytest-tlaplus"

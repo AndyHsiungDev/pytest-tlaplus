@@ -59,7 +59,8 @@ python -m mkdocs serve
    expected outcome independently of the implementation. For trace changes,
    include a valid history and one that fails at a known observation.
 3. Run the focused checks and the full suite. Update examples and docs when
-   public behavior changes. Keep optional framework imports out of the plugin.
+   public behavior changes, and describe the change for users under "Unreleased" in the
+   [changelog](docs/release-notes.md). Keep optional framework imports out of the plugin.
 4. Include the motivation, commands run and any skipped checks in the PR.
    For changes to protected writers, review the [impact workflow](docs/regression.md)
    and the bindings in `pytest-tlaplus.toml`.

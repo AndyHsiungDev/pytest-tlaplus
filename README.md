@@ -165,7 +165,8 @@ application. To write a first model, follow the
 [Documentation](https://pytest-tlaplus.readthedocs.io/en/latest/) ·
 [Existing project guide](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/) ·
 [Regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) ·
-[Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
+[Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md) ·
+[Changelog](https://pytest-tlaplus.readthedocs.io/en/latest/release-notes/)
 
 ## Inspect a run
 

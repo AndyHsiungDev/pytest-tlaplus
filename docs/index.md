@@ -46,3 +46,4 @@ good never will. To check that every paid order ships in the end, add a
 - [Verification contracts](verification-contracts.md) explains how to specify model fields and predicates.
 - [Regression workflow](regression.md) covers fault obligations, coverage, replay, and pull request checks.
 - [Trace verification glossary](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/CONTEXT.md) defines the terms used in these guides.
+- [Changelog](release-notes.md) lists what each version changed and what to do before you upgrade.
