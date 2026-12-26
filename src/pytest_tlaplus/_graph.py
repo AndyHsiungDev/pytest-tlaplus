@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache, cached_property
@@ -55,6 +55,10 @@ class Node(NamedTuple):
         return {field: _value(text) for field, text in zip(self.fields, self.key)}
 
 
+# The action into each state and the state itself. The first action is None.
+Steps = tuple[tuple[str | None, Node], ...]
+
+
 # Tests in a session share graphs, so a graph is read-only once built.
 @dataclass(frozen=True)
 class Graph:
@@ -80,6 +84,10 @@ class Graph:
 
     @cached_property
     def _permitted(self) -> dict[frozenset[str], "Graph"]:
+        return {}
+
+    @cached_property
+    def _counterexamples(self) -> dict[frozenset[str], "Steps | None"]:
         return {}
 
     def __reduce__(self):
@@ -413,3 +421,33 @@ def _permit(graph: Graph, required: frozenset[str]) -> Graph:
         for k, group in graph.edges.items() if k in reachable
     }
     return Graph(nodes, initial, edges, graph.dependencies)
+
+
+def counterexample(graph: Graph, required: frozenset[str]) -> Steps | None:
+    """
+    Finds a shortest path from an initial state to one that breaks a required rule.
+    Returns None if every reachable state satisfies the rules.
+    """
+    # Every check of a session asks for it.
+    if required not in graph._counterexamples:
+        graph._counterexamples[required] = _shortest(graph, required)
+    return graph._counterexamples[required]
+
+
+def _shortest(graph: Graph, required: frozenset[str]) -> Steps | None:
+    nodes = graph.nodes
+    if not any(node.failed & required for node in nodes.values()):
+        return None
+    # The order follows state contents, because fingerprints differ between runs.
+    parents = {key: None for key in sorted(graph.initial, key=lambda key: nodes[key].texts)}
+    pending = deque(parents)
+    while not nodes[key := pending.popleft()].failed & required:
+        for action, target in sorted(graph.edges.get(key, ()), key=lambda edge: (edge[0], nodes[edge[1]].texts)):
+            if target not in parents:
+                parents[target] = action, key
+                pending.append(target)
+    path = []
+    while step := parents[key]:
+        path.append((step[0], nodes[key]))
+        key = step[1]
+    return ((None, nodes[key]), *reversed(path))

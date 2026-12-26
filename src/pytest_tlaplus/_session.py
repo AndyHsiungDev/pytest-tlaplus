@@ -93,6 +93,7 @@ class Outcome:
     standalone: dict | None = None
     inputs: dict[str, int] | None = None
     missing_tool: bool = False
+    violation: str | None = None
 
     def revoke(self) -> None:
         """
@@ -273,6 +274,9 @@ def finish(run: Run, *, stopped: bool = False, policy: Policy = Policy()) -> Ver
                   obligations=obligations, verified=verified, required=len(obligations), complete=complete)
     if models:
         report["models"] = models
+    # Every test of a broken model finds the same path.
+    if violations := {outcome.violation for outcome in run.outcomes if outcome.violation}:
+        report["model_violations"] = sorted(violations)
     if errors:
         report["errors"] = errors
     return Verdict(not (unmet or errors), report, lines, actions)
@@ -362,6 +366,7 @@ def _validate(node: Node, outcome: Outcome, case) -> None:
         _require(phase.status in ("passed", "failed", "skipped"))
         _require(isinstance(phase.reason, str) and type(phase.wasxfail) is bool)
     _require(type(outcome.missing_tool) is bool)
+    _require(outcome.violation is None or _name(outcome.violation) and outcome.kind is None)
     if outcome.failures:
         _require(outcome.kind is None and outcome.phases["call"].status != "passed")
     if outcome.missing_tool:

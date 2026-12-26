@@ -105,7 +105,9 @@ def _read_search(
 
 
 class PropertyViolation(AssertionError):
-    """A standalone counterexample, independent of application observations."""
+    """The model breaks one of its own properties, whatever the application does."""
+
+    result = None
 
 
 def _standalone_failure(result: subprocess.CompletedProcess, config: Path, workers: int):

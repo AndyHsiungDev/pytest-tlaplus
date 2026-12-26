@@ -7,7 +7,7 @@ from ._evidence import controls, model_profile
 from ._graph import permitted
 from ._projection import Projection
 from ._tools import ToolError
-from .contract import Contract, TraceMismatch, _evaluate
+from .contract import Contract, PropertyViolation, TraceMismatch, _evaluate
 
 
 def _key(row):
@@ -157,7 +157,10 @@ def explore(contract: Contract, *, steps: int, limit: int = 10000, root: Path | 
         raise ValueError("Expected positive step and path limits")
     contract._projection()
     with model_profile(contract, root or Path.cwd()) as profile:
-        graph = permitted(contract._graph(), frozenset(contract.invariants))
+        graph = contract._graph()
+        if violation := contract._violation(graph):
+            raise PropertyViolation(violation)
+        graph = permitted(graph, frozenset(contract.invariants))
         profile["dependencies"] = dict(graph.dependencies)
     states = {key: {**node.values, **node.row} for key, node in graph.nodes.items()}
     pending = [((key,), ()) for key in sorted(graph.initial)]

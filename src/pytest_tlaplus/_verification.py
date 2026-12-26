@@ -9,7 +9,7 @@ from ._evidence import model_profile
 from ._recorder import Recording
 from ._session import Outcome, policy
 from ._tools import MissingTool
-from .contract import Contract, ObligationError, ToolError, TraceMismatch
+from .contract import Contract, ObligationError, PropertyViolation, ToolError, TraceMismatch
 
 
 def _leaves(exc: BaseException | None) -> Iterator[BaseException]:
@@ -63,6 +63,7 @@ class Verification:
             TraceMismatch: a generated example has no matching path.
             ObligationError: a generated example misses its scenario or fault.
             ValueError: a generated example recorded unusable observations.
+            PropertyViolation: a generated example uses a model that breaks its invariant.
             ToolError: there is no verdict for a generated example.
         """
         self.ordinal += 1
@@ -78,22 +79,27 @@ class Verification:
                 profile["dependencies"] = dict(result.graph.dependencies)
             if outcome.profile is not None and outcome.profile != profile:
                 raise ToolError("Model revision changed between generated examples")
-        except (ObligationError, TraceMismatch, ValueError, ToolError) as exc:
+        except (ObligationError, TraceMismatch, PropertyViolation, ValueError, ToolError) as exc:
             if self.allow_missing and isinstance(exc, MissingTool):
                 self.missing = str(exc)
                 self._coverage(None, profile, str(exc))
                 return
             result = getattr(exc, "result", None)
-            if result is not None and profile is not None:
-                profile["dependencies"] = dict(result.graph.dependencies)
+            if result is not None:
+                outcome.violation = result.violation
+                if profile is not None:
+                    profile["dependencies"] = dict(result.graph.dependencies)
             record = self._describe(result, recording, profile, exc)
             self._coverage(result, profile, record["message"])
-            if self.generated and not isinstance(exc, ToolError):
+            if self.generated and not isinstance(exc, (PropertyViolation, ToolError)):
                 self.rejections[id(exc)] = exc, record
                 raise
             text = _diagnostics.render(record)
-            error = (ToolError(text.removeprefix("ToolError: ")) if self.generated
-                     else pytest.fail.Exception(text, pytrace=False))
+            if self.generated:
+                kind = PropertyViolation if isinstance(exc, PropertyViolation) else ToolError
+                error = kind(text.removeprefix(f"{kind.__name__}: "))
+            else:
+                error = pytest.fail.Exception(text, pytrace=False)
             self.rejections[id(error)] = error, record
             # The causes hold process details that the rendered record leaves out.
             raise error from None
@@ -165,6 +171,7 @@ class Verification:
                     recording.rows, labels=recording.labels,
                     monitor=scenario.violates if scenario else None,
                 )
+                self.outcome.violation = result.violation
                 profile["dependencies"] = dict(result.graph.dependencies)
         except (ValueError, ToolError) as exc:
             record = self._describe(None, recording, profile, exc)

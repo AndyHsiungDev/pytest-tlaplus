@@ -7,8 +7,9 @@ from pathlib import Path
 from . import _labels
 from ._config import TraceConfig, read_config
 from ._labels import ActionMap, Labels
-from ._matching import Match, avoiding, match, rejection_text
+from ._matching import Match, avoiding, match, rejection_text, violation_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
+from ._tlc import PropertyViolation as PropertyViolation
 from ._tools import ToolError as ToolError
 
 
@@ -145,6 +146,11 @@ class Contract:
         except (TraceMismatch, ObligationError, ValueError) as exc:
             exc.result = result
             raise
+        # The verdict on the application comes first. Only a pass depends on the model.
+        if result.violation:
+            broken = PropertyViolation(result.violation)
+            broken.result = result
+            raise broken
         return result
 
     def _obligation(self, result: Match, rows: Trace, required: Scenario | None, challenge: Fault | None):
@@ -206,6 +212,13 @@ class Contract:
                 raise ValueError(f"Unknown model actions for label {label!r}: {sorted(unknown)}")
         return graph
 
+    def _violation(self, graph) -> str | None:
+        from ._graph import counterexample
+
+        required = frozenset(self._settings.invariants)
+        steps = counterexample(graph, required)
+        return steps and violation_text(self.module.stem, self.config.name, required, steps)
+
     def _match(self, observations: Trace, *, labels: Labels | None, monitor: str | None) -> Match:
         projection = self._projection()
         keys = projection.trace(observations)
@@ -214,6 +227,7 @@ class Contract:
         required = frozenset(name for name in self.invariants if name != monitor)
         result = match(graph, projection.fields, observations, keys, required, allowed)
         result.violates = monitor
+        result.violation = self._violation(graph)
         if result.rejection and labels:
             result.rejection["label"] = labels[result.rejection["observation"] - 1]
         # The graph lacks a step beyond a bound, although the model may allow it.
