@@ -278,9 +278,12 @@ _NODE = re.compile(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?')
 _EDGE = re.compile(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];')
 
 
-def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph:
+def decode(
+    dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...], *, bounded: bool = False,
+) -> Graph:
     """
-    Reads a dump whose view holds the variables, `fields` and `rules`.
+    Reads a dump whose view holds the variables, `fields` and `rules`. TLC counts the states
+    that a constraint excludes but does not print them, so a `bounded` dump can lack edges.
 
     Raises
         ToolError: the dump is incomplete or contradicts itself or the search summary.
@@ -307,8 +310,9 @@ def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph
                 initial.add(key)
         elif "->" in line or "[label=" in line:
             raise ToolError("Unsupported TLC graph entry")
-    generated = search.generated_initial + sum(map(len, edges.values()))
-    if (len(initial), generated, len(nodes)) != (search.initial, search.generated, search.distinct):
+    absent = search.generated - search.generated_initial - sum(map(len, edges.values()))
+    if ((len(initial), len(nodes)) != (search.initial, search.distinct)
+            or absent < 0 or absent and not bounded):
         raise ToolError("Incomplete TLC graph or missing action labels")
     if edges.keys() - nodes.keys() or any(t not in nodes for group in edges.values() for _, t in group):
         raise ToolError("Unknown TLC graph endpoint")
@@ -336,9 +340,7 @@ def export(
     names = names or variables(module, timeout=timeout)
     try:
         (work / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
-        (work / "PytestTrace.cfg").write_text(
-            f"INIT {settings.init}\nNEXT {settings.next}\nVIEW PTview\n{settings.constants}"
-        )
+        (work / "PytestTrace.cfg").write_text(f"{settings.behavior}VIEW PTview\n")
         search = _tlc._run(module, work, "PytestTrace", None,
                            "-view", "-dump", "dot,actionlabels", "graph.dot",
                            timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
@@ -361,7 +363,7 @@ def build(
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         dump = export(module, settings, fields, rules, Path(directory),
                       timeout=timeout, revisions=revisions)
-    return decode(dump, fields, rules)
+    return decode(dump, fields, rules, bounded=bool(settings.bounds))
 
 
 def permitted(graph: Graph, required: frozenset[str]) -> Graph:

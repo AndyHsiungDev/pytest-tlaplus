@@ -108,7 +108,7 @@ Start == i = -5 /\ name = "a \"quotes\" and \\ \\n , <> <<"
 Step == i' = 1 /\ UNCHANGED name
 ====
 """)
-    graph = load(module, TraceConfig("Start", "Step"), ("name", "i"), ())
+    graph = load(module, TraceConfig("INIT Start\nNEXT Step\n"), ("name", "i"), ())
     start, = graph.initial
     expected = {"name": r'a "quotes" and \ \n , <> <<', "i": -5}
     assert graph.nodes[start].values == graph.nodes[start].row == expected

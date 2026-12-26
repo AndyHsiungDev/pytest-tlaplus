@@ -30,8 +30,8 @@ class Key(NamedTuple):
     module: str
     sources: Sources
     tools: tuple
-    # The initial predicate, the next-state action and the constants.
-    settings: tuple[str, str, str]
+    behavior: str
+    bounds: tuple[str, ...]
     fields: tuple[str, ...]
     rules: tuple[str, ...]
 
@@ -150,8 +150,7 @@ def identify(
     as if there were no cache and reports any error the same way.
     """
     library = module.absolute().parent
-    shape = settings.init, settings.next, settings.constants
-    expressions = " ".join((*shape, *fields, *rules)).encode()
+    expressions = " ".join((settings.behavior, *fields, *rules)).encode()
     for _ in range(_LOOKS):
         watch = Watch()
         sources, tools, plain = _sources(library, watch), _tools.toolchain(watch), _plain(library)
@@ -159,7 +158,8 @@ def identify(
             if sources is None or tools is None or not plain or _digest(expressions) is None:
                 return None
             # The requested name, not the target of a link, so SANY still checks the module name.
-            return Key(module.name, sources, tools, shape, tuple(fields), tuple(rules))
+            return Key(module.name, sources, tools, settings.behavior, settings.bounds,
+                       tuple(fields), tuple(rules))
     return None
 
 
@@ -199,7 +199,7 @@ def load(
 def _restore(store: Store | None, key: Key) -> Graph | None:
     dump = store and store.read(key)
     try:
-        return dump and _graph.decode(dump, key.fields, key.rules)
+        return dump and _graph.decode(dump, key.fields, key.rules, bounded=bool(key.bounds))
     except ToolError:
         # A damaged record. The build that follows replaces it.
         return None
@@ -235,7 +235,7 @@ def _build_shared(
     if _tools.toolchain(Watch()) != key.tools:
         # The java cannot be copied, so another one can have run.
         return _graph.build(module, settings, key.fields, key.rules, timeout=timeout)
-    graph = _graph.decode(dump, key.fields, key.rules)
+    graph = _graph.decode(dump, key.fields, key.rules, bounded=bool(key.bounds))
     cache.names[parsed] = dump.variables
     if dump.search.standard <= _STANDARD:
         cache.put(key, graph)

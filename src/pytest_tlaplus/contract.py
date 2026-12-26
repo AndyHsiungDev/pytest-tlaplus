@@ -107,7 +107,7 @@ class Contract:
             rules = tuple(dict.fromkeys((*self.invariants, *settings.invariants)))
             object.__setattr__(self, "invariants", rules)
         reserved = {"PTview", "PTindex", "PTsamples", "PTmatches", "PTinit", "PTnext", "PTincomplete"}
-        for name in (*self.fields, *self.invariants, self._settings.init, self._settings.next):
+        for name in (*self.fields, *self.invariants, *self._settings.operators):
             if isinstance(name, str) and name in reserved:
                 raise ValueError(f"{name} is reserved by the trace checker")
         if len({scenario.name for scenario in self.scenarios}) != len(self.scenarios):

@@ -153,6 +153,10 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
         return search
 
 
+# What TLC finds wrong with a configuration or its constants, before it looks at any state.
+_REFUSAL = re.compile(r"^(?:Error)?: ((?:[^\n]*configuration file|Assumption line).*?)\s*^Finished in ", re.M | re.S)
+
+
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, timeout: float = 30, workers: int = 1,
@@ -164,6 +168,8 @@ def _run(
         name, *([] if standalone else ["-deadlock"]), *options,
         library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
+    if result.returncode and (refusal := _REFUSAL.search(result.stdout)):
+        raise ToolError(f"TLC cannot check {module.stem}. {refusal[1]}", transcript=result.stdout)
     dependencies, standard = _dependencies(result.stdout, module, work, name, revisions)
     if standalone and result.returncode:
         _standalone_failure(result, work / f"{name}.cfg", workers)
@@ -216,9 +222,7 @@ def _model_workspace(
         work = Path(directory)
         (work / module.name).write_bytes(module.read_bytes())
         rules = "".join(f"INVARIANT {name}\n" for name in invariants)
-        (work / f"{module.stem}.cfg").write_text(
-            f"INIT {settings.init}\nNEXT {settings.next}\n{rules}{settings.constants}"
-        )
+        (work / f"{module.stem}.cfg").write_text(settings.behavior + rules)
         yield work
 
 

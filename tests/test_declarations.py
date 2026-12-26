@@ -47,10 +47,10 @@ def test_a_missing_module_is_a_tool_error(tmp_path, name):
     ("INIT 1\nNEXT Next", "INIT"),
     ("INIT NEXT\nNEXT Next", "INIT"),
     (CONFIG + "CHECK_DEADLOCK maybe", "CHECK_DEADLOCK"),
-    (CONFIG + "INVARIANT", "INVARIANT"),
-    (CONFIG + "INVARIANT INVARIANT Safe", "INVARIANT"),
     (CONFIG + "INVARIANT 1", "INVARIANT"),
-    (CONFIG + "INVARIANT Safe PROPERTY Live", "PROPERTY"),
+    (CONFIG + "INVARIANT Safe ALIAS Short", "ALIAS"),
+    (CONFIG + "POSTCONDITION Done", "POSTCONDITION"),
+    ("Init\n" + CONFIG, "Init"),
     ("INIT Init", "NEXT"),
     ("NEXT Next", "INIT"),
 ])

@@ -89,9 +89,9 @@ def _parse(module, contract=None):
             from ._graph import view_source
             name = "PytestTrace"
             view = view_source(module, (), contract.fields, contract.invariants)
-            (work / f"{name}.tla").write_text(view.rsplit("====", 1)[0] +
-                                              f"PTinit == {contract._settings.init}\n"
-                                              f"PTnext == {contract._settings.next}\n====\n")
+            operators = "".join(f"PToperator{i} == {operator}\n"
+                                for i, operator in enumerate(contract._settings.operators))
+            (work / f"{name}.tla").write_text(f"{view.rsplit('====', 1)[0]}{operators}====\n")
         _tools.check_syntax(name, library=module.absolute().parent, work=work, timeout=_TIMEOUT)
 
 
