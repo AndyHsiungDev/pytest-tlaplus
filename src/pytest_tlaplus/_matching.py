@@ -51,10 +51,11 @@ def _kind(literal: str) -> str:
     return "boolean" if literal in ("TRUE", "FALSE") else "integer"
 
 
-def _agrees(fields: tuple[str, ...], state: Key, observed: Key) -> bool:
+def _agrees(graph: Graph, fields: tuple[str, ...], state: Key, observed: Key) -> bool:
     """
     Compares fields in contract order and stops at the first difference, as TLC does for
-    a conjunction. A later field may then hold another type.
+    a conjunction. A later field may then hold another type. A model value differs from
+    every value of another type.
 
     Raises
         ToolError: the first field that differs holds values of two types.
@@ -62,7 +63,7 @@ def _agrees(fields: tuple[str, ...], state: Key, observed: Key) -> bool:
     if state == observed:
         return True
     field, actual, expected = next(item for item in zip(fields, state, observed) if item[1] != item[2])
-    if _kind(actual) != _kind(expected):
+    if _kind(actual) != _kind(expected) and field not in graph.named:
         raise ToolError(f"Cannot check equality of {_kind(actual)} and {_kind(expected)} for {field}")
     return False
 
@@ -114,6 +115,8 @@ def rejection_text(details: dict) -> str:
     if details["label"] is not None:
         lines.append(f"Label    {details['label']!r}")
     lines.append(f"Predecessors {details['predecessor_count']}, candidates {details['candidate_count']}")
+    if "bounds" in details:
+        lines.append(f"Bounds   {', '.join(details['bounds'])}. TLC does not explore beyond them")
 
     failures = details["rule_failures"]
     if failures:
@@ -165,7 +168,7 @@ def match(
         else:
             candidates = [(None, None, target) for target in graph.initial]
 
-        matching = [e for e in candidates if _agrees(fields, nodes[e[2]].key, observed)]
+        matching = [e for e in candidates if _agrees(graph, fields, nodes[e[2]].key, observed)]
 
         actions = allowed[index] if allowed else None
         selected = matching if actions is None else [e for e in matching if e[1] in actions]

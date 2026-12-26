@@ -70,7 +70,8 @@ def _read_search(
     ))
     if not (initial <= generated_initial <= generated and queued <= distinct):
         raise invalid
-    if not initial and (generated_initial or generated or distinct):
+    # A constraint can exclude every initial state.
+    if not initial and (distinct or generated != generated_initial):
         raise invalid
     successors = distinct - initial
     if not 0 <= successors <= generated - generated_initial:

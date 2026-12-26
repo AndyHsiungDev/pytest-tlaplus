@@ -131,3 +131,63 @@ def test_a_mutant_is_checked_within_the_bounds_of_the_model(lock, tmp_path):
 
     contract = lock()
     assert not violates(contract.module, "KnownOwner", contract._settings)
+
+
+def test_a_model_value_is_observed_as_its_name(lock):
+    contract = lock("owner")
+    free, first, second = (dict(owner=name) for name in ("Nobody", "w1", "w2"))
+    contract.check([free, first, free, second])
+    with pytest.raises(TraceMismatch, match="observation 3") as caught:
+        contract.check([free, first, second])
+    assert caught.value.details["alternatives"] == [dict(action="Give", row=free)]
+    with pytest.raises(TraceMismatch, match="observation 2"):
+        contract.check([free, dict(owner="w3")])
+
+
+def test_a_field_can_change_between_a_model_value_and_another_type(lock):
+    model = MODEL.replace("held ==", "last == IF owner = Nobody THEN Nobody ELSE uses\nheld ==")
+    contract = lock("last", model=model)
+    free, used = dict(last="Nobody"), dict(last=1)
+    contract.check([free, used, free])
+    for wrong in ([free, free], [free, used, dict(last=2)], [used, free]):
+        with pytest.raises(TraceMismatch):
+            contract.check(wrong)
+    with pytest.raises(ToolError, match="equality of integer and string for uses"):
+        lock("uses").check([dict(uses=0), dict(uses="Nobody")])
+
+
+def test_a_model_value_and_a_string_of_the_same_name_give_no_verdict(lock):
+    model = MODEL.replace("held ==", 'mixed == IF owner = Nobody THEN "w1" ELSE owner\nheld ==')
+    with pytest.raises(ToolError, match='mixed holds both "w1" and w1'):
+        lock("mixed", model=model).check([dict(mixed="w1"), dict(mixed="w1")])
+
+
+def test_a_step_beyond_a_constraint_names_the_bound(lock):
+    contract = lock()
+    taken = rows((False, 0), (True, 1), (False, 1), (True, 2), (False, 2))
+    contract.check(taken)
+    with pytest.raises(TraceMismatch, match="observation 6") as caught:
+        contract.check(taken + rows((True, 3)))
+    assert caught.value.details["bounds"] == ["Small", "Growing"]
+    assert "Bounds   Small, Growing. TLC does not explore beyond them" in str(caught.value)
+
+
+def test_only_a_missing_step_can_be_beyond_a_bound(lock):
+    unbounded = lock(model=MODEL.replace("Two == 2", "Two == 2\nBounded == uses < Max")
+                     .replace("Take(w) ==", "Take(w) == uses < 2 /\\"),
+                     config=CONFIG.replace("CONSTRAINT Small\nACTION_CONSTRAINTS Growing\n", ""))
+    with pytest.raises(TraceMismatch) as caught:
+        unbounded.check(rows((False, 0), (True, 2)))
+    assert "bounds" not in caught.value.details and "Bounds" not in str(caught.value)
+
+    bounded = lock(config=CONFIG.replace("INVARIANTS", "INVARIANTS Unused"),
+                   model=MODEL.replace("Two == 2", "Two == 2\nUnused == uses = 0"))
+    with pytest.raises(TraceMismatch) as caught:
+        bounded.check(rows((False, 0), (True, 1)))
+    assert caught.value.details["reason"] == "invariant" and "bounds" not in caught.value.details
+
+
+def test_initial_states_beyond_a_constraint_give_no_verdict(lock):
+    contract = lock(model=MODEL.replace("Small == uses <= Max", "Small == uses > Max"))
+    with pytest.raises(ToolError, match="no initial states"):
+        contract.check(rows((False, 0), (True, 1)))

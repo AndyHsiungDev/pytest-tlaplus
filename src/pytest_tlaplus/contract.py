@@ -216,6 +216,9 @@ class Contract:
         result.violates = monitor
         if result.rejection and labels:
             result.rejection["label"] = labels[result.rejection["observation"] - 1]
+        # The graph lacks a step beyond a bound, although the model may allow it.
+        if result.rejection and self._settings.bounds and result.rejection["reason"] != "invariant":
+            result.rejection["bounds"] = list(self._settings.bounds)
         return result
 
     def _check_config(self):

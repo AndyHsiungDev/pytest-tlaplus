@@ -30,6 +30,10 @@ def _value(text: str) -> Scalar | dict[str, str]:
     return {"tla": text}
 
 
+class ModelValue(str):
+    """The literal of a string that an observation holds in place of a model value."""
+
+
 class Node(NamedTuple):
     """
     One model state, kept as TLA+ text. A check only compares text, so values are parsed
@@ -67,6 +71,12 @@ class Graph:
     @cached_property
     def actions(self) -> frozenset[str]:
         return frozenset(action for edges in self.edges.values() for action, _ in edges)
+
+    @cached_property
+    def named(self) -> frozenset[str]:
+        """The fields that hold a model value in some state."""
+        return frozenset(field for node in self.nodes.values() for field, text in zip(node.fields, node.key)
+                         if isinstance(text, ModelValue))
 
     @cached_property
     def _permitted(self) -> dict[frozenset[str], "Graph"]:
@@ -192,7 +202,8 @@ def _components(contents: str) -> list[str]:
 
 # A scalar as a label holds it, without a comma, an inner quote or an escape. If every piece
 # between two ", " is one of these, no comma was part of a value.
-_SIMPLE = re.compile(r'-?\d+|TRUE|FALSE|\\"[^"\\,\x00-\x1f]*\\"')
+_SIMPLE = re.compile(r'-?\d+|[A-Za-z0-9_]+|\\"[^"\\,\x00-\x1f]*\\"')
+_MODEL_VALUE = re.compile(r"[A-Za-z0-9_]+")
 
 
 def _simple(piece: str) -> str:
@@ -215,6 +226,7 @@ def _node_reader(
     # A field can also be a variable. Both columns must then agree.
     twins = [(field, names.index(field), i) for i, field in enumerate(fields, first) if field in names]
     simple = cache(_simple)
+    origins = {}
 
     @cache
     def valid(text: str) -> str:
@@ -224,9 +236,15 @@ def _node_reader(
     @cache
     def projected(field: str, text: str) -> str:
         value = _value(text)
-        if isinstance(value, dict):
+        if not isinstance(value, dict):
+            result = literal(value)
+        elif _MODEL_VALUE.fullmatch(text):
+            result = ModelValue(literal(text))
+        else:
             raise ValueError(f"expected a scalar projection for {field}")
-        return literal(value)
+        if origins.setdefault((field, result), text) != text:
+            raise ValueError(f'{field} holds both {result} and {result[1:-1]}, which an observation cannot tell apart')
+        return result
 
     @cache
     def failed(truth: tuple[str, ...]) -> frozenset[str]:
