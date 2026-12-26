@@ -83,7 +83,7 @@ def test_graph_must_be_complete_even_with_all_nodes(monkeypatch, damage):
         elif damage == "dangling source":
             changed = re.sub(r"(?m)^-?\d+(?= -> )", "999", original, count=1)
         elif damage == "missing view":
-            changed = re.sub(r'(?<=label=")<<.*?>>', "<<>>", original, count=1)
+            changed = re.sub(r'(?<=label="){<<.*?>>}', "{<<>>}", original, count=1)
         else:
             changed = re.sub(r"(?<= -> )-?\d+", "999", original, count=1)
         assert changed != original

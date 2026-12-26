@@ -149,29 +149,29 @@ def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
 def view_source(
     module: Path, variables: tuple[str, ...], fields: tuple[str, ...], rules: tuple[str, ...],
 ) -> str:
-    # TLC uses VIEW for fingerprinting. Omitting any variable could merge states.
+    # TLC uses VIEW for fingerprinting. Omitting any variable could merge states. A tuple
+    # that is not in a set can come out under the wrong variable names instead.
     expressions = ", ".join((*variables, *fields, *rules))
     return f"""---- MODULE PytestTrace ----
 EXTENDS {module.stem}
-PTview == <<{expressions}>>
+PTview == {{<<{expressions}>>}}
 ====
 """
 
 
+# The label of a state, which TLC pads if it takes several lines.
+_VIEW = re.compile(r"\{ ?<<(.*)>> ?\}")
 _TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|<<|>>|[][{}(),"]')
 _CLOSE = {"<<": ">>", "[": "]", "(": ")", "{": "}"}
 
 
-def _components(text: str) -> list[str]:
+def _components(contents: str) -> list[str]:
     """
-    Splits a printed VIEW tuple at its outer commas.
+    Splits the contents of a printed VIEW tuple at their outer commas.
 
     Raises
-        ValueError: the text is not one balanced tuple.
+        ValueError: the brackets are not balanced, or a component is empty.
     """
-    if not text.startswith("<<") or not text.endswith(">>"):
-        raise ValueError("expected a VIEW tuple")
-    contents = text[2:-2]
     parts, stack = [], []
     start = 0
     for token in _TOKENS.finditer(contents):
@@ -235,12 +235,13 @@ def _node_reader(
         return frozenset(rule for rule, value in zip(rules, truth) if value == "FALSE")
 
     def read(label: str) -> Node:
-        if not label.startswith("<<") or not label.endswith(">>"):
+        view = _VIEW.fullmatch(label)
+        if not view:
             raise ValueError("expected a VIEW tuple")
         try:
-            texts = tuple(map(simple, label[2:-2].split(", ")))
+            texts = tuple(map(simple, view[1].split(", ")))
         except LookupError:
-            texts = tuple(map(valid, _components(json.loads(f'"{label}"'))))
+            texts = tuple(map(valid, _components(json.loads(f'"{view[1]}"'))))
         if len(texts) != last + len(rules):
             raise ValueError("wrong VIEW arity")
         for field, variable, column in twins:
