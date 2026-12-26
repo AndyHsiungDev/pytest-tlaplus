@@ -63,6 +63,9 @@ original node IDs, including when xdist adds group suffixes.
   matching history, possibly at different steps. A possible action occurs
   on some histories. Missing actions were never seen. An unavailable graph
   leaves coverage unresolved. An incomplete run has partial coverage.
+- `model_violations` lists the shortest path for each model that breaks an
+  [invariant of its own `.cfg`](existing-project.md#when-the-model-breaks-its-own-rule).
+  The field is absent if there is none.
 - `obligations`, `verified`, `required` and `complete` show the
   [session result](obligations.md#selection-and-reporting). Only trusted,
   passing controls and challenges enter `evidence`. Keep the exit status

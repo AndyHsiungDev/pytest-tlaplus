@@ -127,6 +127,9 @@ required. At least one path must match all rows, labels and other rules.
 Every matching path must violate the monitored rule somewhere. The position
 can differ across paths. A healthy path defeats the claim and
 `--tla-explain` can show it. Combining faults and `violates` is invalid.
+Name the rule in the contract or the trace table, not under `INVARIANT` in the `.cfg`.
+There it would apply to [the whole model](existing-project.md#when-the-model-breaks-its-own-rule),
+and every check would fail.
 A known violation counts only for its own obligation and cannot supply
 healthy coverage, mutation baselines or Git evidence.
 

@@ -16,6 +16,7 @@ approval, pytest reports the first observation it cannot explain.
 FastAPI response, then check payment and shipping together.
 
 Already have a model and tests? [Check the model and reuse a fixture](existing-project.md).
+Trace checks read the `.cfg` that you already run in TLC.
 
 ## How it works
 
@@ -34,7 +35,7 @@ configured bounds. A passing pytest trace covers the execution you actually obse
 
 | Check | What it covers | Safety | Liveness |
 | --- | --- | --- | --- |
-| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold | Not checked |
+| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold. The model must also keep the invariants of its own `.cfg` | Not checked |
 | `pytest --tla-model-check` | Every reachable state of the model, without your Python code | Invariants and deadlock | Temporal properties |
 
 A trace is finite, so it can show that something bad happened but not that something

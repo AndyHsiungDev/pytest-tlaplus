@@ -30,7 +30,7 @@ program did in a given test.
 
 | Check | What it covers | Safety | Liveness |
 | --- | --- | --- | --- |
-| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold | Not checked |
+| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold. The model must also keep the invariants of its own `.cfg` | Not checked |
 | `pytest --tla-model-check` | Every reachable state of the model, without your Python code | Invariants and deadlock | Temporal properties |
 
 A safety property says that something bad never happens, such as shipping an unpaid
@@ -124,6 +124,28 @@ remember to write it in each test. The model applies the same rule to every
 test that is mapped.
 
 
+## Use the model you already have
+
+A trace check reads the same `.tla` and `.cfg` files that you run in TLC, including
+`SPECIFICATION`, sets of model values, overrides and constraints. Name the module and
+the fields to observe in `pytest-tlaplus.toml`:
+
+```toml
+[models.order]
+module = "specs/Order.tla"
+config = "specs/Order.cfg"
+
+[models.order.trace]
+fields = ["status", "paid", "shipped"]
+```
+
+A test marked `@pytest.mark.tla("order")` then checks its observations against that
+model. If the model itself can break an invariant that its `.cfg` names, those tests fail
+and the run shows the shortest path to the bad state. Otherwise a passing test would
+vouch for behavior that the model is supposed to rule out.
+[Check an existing model](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/)
+shows the complete setup.
+
 ## Agent skill to convert existing TLA+ models into a regression test suite
 Copy the
 [scaffolding skill](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/skills/scaffold-pytest-tlaplus)
@@ -176,8 +198,8 @@ optional pytest-xdist plugin can split scenarios across workers with `-n`.
 ## Limitations
 
 Trace checks require a **finite, enumerable reachable state space**.
-Bound counters, queues and identifiers in TLA+ or a wrapper. Existing
-unbounded models need this change even for short traces. Cycles are fine.
+Bound counters, queues and identifiers in TLA+ or with a `CONSTRAINT` in the `.cfg`.
+Unbounded models need this even for short traces. Cycles are fine.
 Choose bounds that still allow the behavior you want to detect.
 
 A passing trace means one model path explains the recorded observations.

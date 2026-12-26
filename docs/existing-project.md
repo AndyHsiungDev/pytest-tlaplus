@@ -97,9 +97,9 @@ progress PropertyViolation: Temporal properties were violated. (PaidIsShipped)
 ```
 
 This is a result about the model. It relies on the fairness assumption, so check that
-the application really retries or schedules that step. Keep a profile like this one
-separate from the profile for traces, which accepts `INIT` and `NEXT` but not
-`SPECIFICATION` or `PROPERTY`.
+the application really retries or schedules that step. Trace checks can use the same
+profile. They take the initial state and the steps from `FairSpec` and leave the
+fairness assumption and the property to `--tla-model-check`.
 
 ## Observe the existing order fixture
 
@@ -168,10 +168,10 @@ accepts a second payment that the model disallows.
 ## Trace bounds and model settings
 
 The graph checker needs a finite reachable state space. A short application
-history cannot bound an unbounded model. Add guards in TLA+ or use a
-[bounded wrapper](runtime.md#choosing-bounds) and bind its constants in
-the configuration. Keep the original standalone profile if its assumptions
-differ. Doctor checks syntax and cannot certify finiteness.
+history cannot bound an unbounded model. Add guards in TLA+, a `CONSTRAINT` in the
+configuration or a [bounded wrapper](runtime.md#choosing-bounds). Keep the original
+standalone profile if its assumptions differ. Doctor checks syntax and cannot certify
+finiteness.
 
 To change budgets or declare action labels, edit the existing profile.
 For example, this is a complete replacement for the Order tables.
@@ -202,22 +202,120 @@ model identity unchanged.
 
 ## Configuration compatibility
 
-Named traces and Python `Contract(..., config=Path("specs/Order.cfg"))`
-accept the following subset. Existing contracts without `config` continue
-using `Init` and `Next` with their own generated configuration.
+A trace check uses the `.cfg` that you run in TLC, so one file can serve both checks.
+A Python contract reads it with `Contract(..., config=Path("specs/Order.cfg"))`. A
+contract without `config` uses the operators `Init` and `Next`.
 
-- Supply `INIT` and `NEXT` with simple operator names. Keep imported modules
-  beside the model. Reserve the generated names described in [runtime](runtime.md).
-- Use `CONSTANT` or `CONSTANTS` assignments with TRUE, FALSE, nonnegative
-  decimal integers or quoted strings. Line comments starting with `\*` work.
-- `INVARIANT` and `INVARIANTS` add required state predicates to the trace
-  table's list. `CHECK_DEADLOCK` applies to standalone runs. A finite trace
-  may end at its last observation.
-- Overrides, sets, constraints, symmetry, `SPECIFICATION`, temporal
-  properties and other unsupported settings require separate review.
-  Keep the original standalone profile. Preserve its bounds and assumptions.
+| Section | In a trace check |
+| --- | --- |
+| `SPECIFICATION`, or `INIT` and `NEXT` | Defines the initial states and the steps. Fairness does not matter for a finite trace |
+| `CONSTANT`, `CONSTANTS` | Works as in TLC, with numbers, strings, sets, [model values](#observe-a-model-value) and `<-` overrides |
+| `CONSTRAINT`, `ACTION_CONSTRAINT` and their plurals | Bounds the model. A rejected step names them, because the model may allow it [beyond the bound](runtime.md#choosing-bounds) |
+| `INVARIANT`, `INVARIANTS` | Must hold in every observed state and in [every reachable state of the model](#when-the-model-breaks-its-own-rule) |
+| `PROPERTY`, `PROPERTIES`, `CHECK_DEADLOCK` | Left to `--tla-model-check`. A finite trace cannot decide them and may end at its last observation |
+| `SYMMETRY`, `VIEW` | Ignored, because they merge states that an observation can tell apart. The trace check may explore more states than TLC reports |
+| Anything else, such as `ALIAS` or `POSTCONDITION` | Refused, because TLC 1.7.4 does not know it |
 
-For a simple constant binding, copy [BoundOrder.tla](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/order/integration/BoundOrder.tla)
+Comments work as in TLC, `\* to the end of the line` and `(* nested *)`. If TLC would
+silently ignore a part of the file, the check refuses the file and names the line.
+
+Keep imported modules beside the model. That includes add-ons such as the TLA+ Community
+Modules, which are not part of `tla2tools.jar`. Do not use the
+[reserved names](runtime.md#supported-input).
+
+### Observe a model value
+
+An observation holds a model value as a string of the same name. For example, save this
+model as `specs/Lock.tla`.
+
+```tla
+---- MODULE Lock ----
+EXTENDS Naturals
+CONSTANTS Workers, Nobody
+VARIABLES owner, uses
+vars == <<owner, uses>>
+Init == owner = Nobody /\ uses = 0
+Take(w) == owner = Nobody /\ owner' = w /\ uses' = uses + 1
+Give == owner # Nobody /\ owner' = Nobody /\ UNCHANGED uses
+Next == (\E w \in Workers : Take(w)) \/ Give
+Spec == Init /\ [][Next]_vars
+KnownOwner == owner \in Workers \cup {Nobody}
+FewUses == uses <= 2
+====
+```
+
+Save its configuration as `specs/Lock.cfg`.
+
+```text
+SPECIFICATION Spec
+CONSTANTS
+  Workers = {w1, w2}
+  Nobody = Nobody
+CONSTRAINT FewUses
+INVARIANT KnownOwner
+CHECK_DEADLOCK FALSE
+```
+
+Run `pytest-tlaplus init --model specs/Lock.tla` and add the fields to
+`pytest-tlaplus.toml`.
+
+```toml
+[models.lock.trace]
+fields = ["owner", "uses"]
+```
+
+```python
+import pytest
+
+
+@pytest.mark.tla("lock")
+def test_two_workers_take_turns(tla):
+    tla.observe(owner="Nobody", uses=0)
+    tla.observe(owner="w1", uses=1)
+    tla.observe(owner="Nobody", uses=1)
+    tla.observe(owner="w2", uses=2)
+```
+
+If a field holds both the model value `w1` and the string `"w1"` in the same model, the
+check raises `ToolError`, because an observation cannot tell them apart. To observe a
+part of a record, a set, a function or a sequence, define an operator for that part and
+name the operator as a field.
+
+### When the model breaks its own rule
+
+If any reachable state breaks an invariant that the `.cfg` names, no trace check of that
+model passes, even if the trace itself never reaches the state. To see it, replace
+`INVARIANT PaymentBeforeShipping` with `INVARIANT NeverShip` in `specs/Order.cfg`. A test
+that only pays the order then fails.
+
+```text
+PropertyViolation: Order: the model can reach a state that breaks NeverShip, which Order.cfg requires
+  See "TLA+ models" at the end of the run for the path to this state
+```
+
+The end of the run shows the shortest path once, however many tests use the model.
+
+```text
+================================= TLA+ models ==================================
+Order: the model can reach a state that breaks NeverShip, which Order.cfg requires
+  Initial  paid = FALSE, shipped = FALSE, status = "new"
+  Pay      paid = TRUE, shipped = FALSE, status = "paid"
+  Ship     paid = TRUE, shipped = TRUE, status = "shipped"
+  Correct the model or the invariant. Until then no trace check of this model can pass
+```
+
+A trace mismatch or a failed assertion in the test keeps its own message, and the path
+follows it. The path holds model states only, never application data.
+
+A predicate that only the trace table or a Python contract names works differently. It must
+hold in the states that a test observes, but the model may break it elsewhere. To keep a
+rule that the model is known to break, move it from the `.cfg` to `invariants` in the
+trace table.
+
+### Wrap a model
+
+A wrapper can bind constants or add bounds without a change to the model. Copy
+[BoundOrder.tla](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/order/integration/BoundOrder.tla)
 beside `Order.tla`. It declares the same variables and uses
 `O == INSTANCE Order WITH InitialStatus <- "new"`. It exposes `O!Init`,
 `O!Next` and the original invariant. Save the following as `BoundOrder.cfg`.

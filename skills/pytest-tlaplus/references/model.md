@@ -17,6 +17,8 @@ fields = ["status", "paid", "shipped"]
 invariants = ["PaymentBeforeShipping"]
 ```
 
-Trace checks support named INIT and NEXT operators, simple scalar constants and state invariants. For overrides, constraints or SPECIFICATION, preserve standalone checking. Review a separate wrapper with equivalent semantics before using it. Never delete a directive to obtain a passing check.
+Trace checks use the project's own `.cfg`: SPECIFICATION or INIT and NEXT, constants with sets, model values and overrides, constraints and invariants. They leave PROPERTY and CHECK_DEADLOCK to the standalone check and ignore SYMMETRY and VIEW. Versions up to 0.3.0 refuse most of these sections, so update the plugin before you write a wrapper. Observe a model value as the string of its name. Never delete a directive to obtain a passing check.
 
-Trace checks enumerate every reachable state, even for a two-row trace, so the reachable state space must be finite. If a counter, queue or identifier grows without limit, instantiate the model in a separate TLA+ wrapper that bounds it and use the wrapper for traces. Choose bounds that still allow the behavior under test, and keep the original module, constants and bounds for standalone checking. Doctor checks syntax only. `trace ready` does not show that the model is finite.
+If a reachable state breaks an invariant in the `.cfg`, every trace check of the model fails with `PropertyViolation`. Report the path to the project owner. Do not remove the invariant yourself. If the owner accepts the violation, move the predicate from the `.cfg` to `invariants` in the trace table, where it applies to the observed states only.
+
+Trace checks enumerate every reachable state, even for a two-row trace, so the reachable state space must be finite. If a counter, queue or identifier grows without limit, add a `CONSTRAINT` in a separate `.cfg` or instantiate the model in a TLA+ wrapper that bounds it, and use that profile for traces. Choose bounds that still allow the behavior under test, and keep the original module, constants and bounds for standalone checking. Doctor checks syntax only. `trace ready` does not show that the model is finite.

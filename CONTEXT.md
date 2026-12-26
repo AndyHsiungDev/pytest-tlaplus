@@ -17,6 +17,17 @@ model states can have the same projection.
 An ordered history of projected observations from one execution, beginning
 with its initial state.
 
+**Model value**
+A constant of the model that equals only itself. An observation holds its name.
+
+**Bound**
+A limit on the states that are explored, such as a constraint in the TLC configuration.
+A trace that leaves the bounds is rejected, although the model may allow it.
+
+**Broken model**
+A model that can reach a state which breaks an invariant of its own TLC configuration. It
+cannot vouch for any trace.
+
 **Action label**
 A name recorded with an observation. It limits the step into that observation
 to the model actions declared for the name.
