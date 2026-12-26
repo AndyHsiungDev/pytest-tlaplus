@@ -2,11 +2,29 @@
 
 What do trace checks add to a suite of hundreds of tests? The
 [benchmarks](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/main/benchmarks)
-run the same 300 tests with and without them.
+run the same tests with and without them.
 
 ## Results
 
-Wall time of a whole pytest process:
+### By number of tests
+
+Wall time of a whole pytest process, with the large model of 4,945 states:
+
+| Tests | Command | Without checks | Baseline: 0.2.1 | First session | Later sessions |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | `pytest` | 0.14 s | 80 s | 0.82 s | 0.26 s |
+| 300 | `pytest` | 0.21 s | 240 s | 0.99 s | 0.43 s |
+| 500 | `pytest` | 0.28 s | 401 s | 1.16 s | 0.61 s |
+| 100 | `pytest -n auto` | 0.64 s | 12 s | 1.36 s | 0.78 s |
+| 300 | `pytest -n auto` | 0.69 s | 32 s | 1.43 s | 0.84 s |
+| 500 | `pytest -n auto` | 0.72 s | 53 s | 1.49 s | 0.91 s |
+
+Version 0.2.1 ran TLC for every test, which took 0.8 seconds each. Since version 0.3.0,
+only the first session runs TLC, and it does so once.
+
+### By size of the model
+
+Wall time of a whole pytest process with 300 tests:
 
 | Model | Without checks | First session | Later sessions |
 | --- | --- | --- | --- |
@@ -47,7 +65,8 @@ CPU time and peak memory of pytest, its workers and every JVM together:
 | xlarge | 2.1 / 0.7 s | 317 / 112 MB | 10.0 / 8.8 s | 1,252 / 1,258 MB |
 
 Measured on an 11-core Apple Silicon Mac with 36 GB of memory, Python 3.13,
-Java 23 and TLC 1.7.4. Each time is the fastest of at least five runs.
+Java 23 and TLC 1.7.4. Each time is the fastest of at least five runs. Those of
+version 0.2.1 come from one or two runs of the release on PyPI.
 
 ## The workload
 
@@ -69,13 +88,14 @@ watches.
 
 | 300 tests, large model | TLC runs | Serial | `-n auto` |
 | --- | --- | --- | --- |
-| Version 0.2.1 | for every test | 374 s | 74 s |
+| Version 0.2.1, a search for each trace | for every test | 240 s | 32 s |
+| [The complete graph](https://github.com/AndyHsiungDev/pytest-tlaplus/pull/29) for each trace, never released | for every test | 374 s | 74 s |
 | [Graphs shared by the tests of a process](https://github.com/AndyHsiungDev/pytest-tlaplus/pull/32) | once per worker | 1.24 s | 2.46 s |
 | Graphs shared on disk, first session | once | 0.99 s | 1.43 s |
 | Graphs shared on disk, later sessions | never | 0.43 s | 0.84 s |
 | Without checks | never | 0.21 s | 0.69 s |
 
-The first row comes from the [baseline](#baseline) below.
+The second row comes from the measurements [before the tuning](#before-the-tuning) below.
 
 - **Reuse.** Tests share the graph of a model instead of running TLC. In a serial
   run that is more than 99% of the gain.
@@ -94,12 +114,16 @@ keeps an outdated graph from giving a verdict. SANY and TLC take 82% to 98% of a
 first check, depending on the model. To shorten them, a JVM would have to stay
 alive between sessions, or TLC itself would have to change.
 
-## Baseline
+## Before the tuning
 
-Measured on pytest-tlaplus 0.2.1 (commit 94c3a0e) on an 11-core Apple
-Silicon Mac with 36 GB of memory, Python 3.13, Java 23 and TLC 1.7.4. Every
-run passed all of its tests. Each figure comes from one run. Latency, CPU and
-memory columns come from the largest run in each row. An
+More detail on running TLC for every test, from commit
+[94c3a0e](https://github.com/AndyHsiungDev/pytest-tlaplus/commit/94c3a0e). It came after
+version 0.2.1 and already built the complete graph of the model for each trace. That
+takes longer than the search for the trace in 0.2.1.
+
+Measured on an 11-core Apple Silicon Mac with 36 GB of memory, Python 3.13, Java 23
+and TLC 1.7.4. Every run passed all of its tests. Each figure comes from one run.
+Latency, CPU and memory columns come from the largest run in each row. An
 [earlier runner](https://github.com/AndyHsiungDev/pytest-tlaplus/tree/0d4b198/benchmarks)
 measured this section and also recorded each test.
 
@@ -138,7 +162,7 @@ With `-n auto` (11 workers):
 | large | 25 s / 74 s / 123 s | 2,658 ms | 244 ms | 9.7 cores | 2.3 GB |
 | xlarge | 48 s / 134 s / 223 s | 4,836 ms | 444 ms | 9.8 cores | 4.3 GB |
 
-Overhead per test is wall time minus the plain baseline, divided by the number of
+Overhead per test is wall time minus that of the plain profile, divided by the number of
 tests. Eleven workers give a 5 to 5.7 times speedup. Each test takes about
 twice as long as in a serial run, mostly because TLC startup grows from 314 ms
 to about 900 ms when eleven JVMs compete for the cores.

@@ -6,7 +6,7 @@ runs on three sizes of the same model.
 
 | Benchmark | What it times |
 | --- | --- |
-| [`test_session`](test_sessions.py) | A whole pytest process with 300 tests, serial and with `-n auto` |
+| [`test_session`](test_sessions.py) | A whole pytest process with 300 tests, serial and with `-n auto`. The large model also runs with 100 and 500 |
 | [`test_first_check`](test_checks.py) | One check that has to build the model's graph with SANY and TLC |
 | [`test_later_check`](test_checks.py) | One check in a session that already has the graph |
 
@@ -26,7 +26,7 @@ Each session table has three rows, with the ratio to the fastest in brackets.
 | `first` | Checked walks that find no graph on disk, so TLC runs once |
 | `repeated` | Checked walks that find the graph of an earlier session |
 
-Without `-k`, all three sizes take about three minutes. A session in which a walk fails
+Without `-k`, all three sizes take about four minutes. A session in which a walk fails
 or does not run fails its benchmark.
 
 Close other workloads first. For a steadier result add `--benchmark-min-rounds=20`.
