@@ -86,3 +86,9 @@ def test_a_violation_is_reported_while_other_workers_search_deeper(tmp_path, wor
     with pytest.raises(PropertyViolation, match="Invariant Small is violated") as exc:
         standalone(module, config, workers=workers)
     assert "State 28: <" in str(exc.value) and "State 29: <" not in str(exc.value)
+
+
+def test_a_model_check_reads_a_configuration_in_any_encoding(project):
+    config = project / "specs/Order.cfg"
+    config.write_bytes("\\* Größe\n".encode("latin-1") + config.read_bytes())
+    assert "1 passed" in run(project, "--tla-model-check")

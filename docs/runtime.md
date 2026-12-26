@@ -35,7 +35,7 @@ TLC does not run for every test. A marked test reuses the graph that TLC has
 already built for the same inputs:
 
 - the module's file name and the text of every `.tla` file in its directory
-- the initial predicate, next-state action, constants, fields and required predicates
+- the behavior, constants and constraints in the configuration, the fields and the required predicates
 - the Java executable, `JAVA_HOME`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
   `_JAVA_OPTIONS` and the locale
 
@@ -102,8 +102,8 @@ tests also run TLC each time when:
 ## Choosing bounds
 
 Every reachable state must be enumerable, even for a two-row trace.
-This is a migration requirement for models with growing counters or queues.
-Bound growth in the model or a TLA+ wrapper. Keep the reset enabled at the
+This matters for models with growing counters or queues. Bound growth in the model, in a
+TLA+ wrapper or with a `CONSTRAINT` in the configuration. Keep the reset enabled at the
 bound. For example, save the following as `Gate.tla`.
 
 ```tla
@@ -133,6 +133,25 @@ from an impossible step. Larger bounds can add alternatives, remove a
 mismatch or make an apparent violation avoidable. Rerun at larger bounds
 when the distinction matters. Cycles allow arbitrarily long finite traces.
 A resource timeout leaves finiteness unknown.
+
+TLC does not explore the states outside a `CONSTRAINT`, so a trace that enters one is
+rejected too. The model may still allow the step, so the rejection names the constraint.
+For the [lock model](existing-project.md#observe-a-model-value), a third use gives
+
+```text
+TraceMismatch: Lock: no matching TLA+ path at observation 6
+  Reason   transition
+  Previous {'owner': 'Nobody', 'uses': 2}
+  Rejected {'owner': 'w1', 'uses': 3}
+  owner    'Nobody' -> 'w1'
+  uses     2 -> 3
+  Predecessors 1, candidates 0
+  Bounds   FewUses. TLC does not explore beyond them
+  No legal alternatives
+```
+
+Shorten the trace or raise the bound. The line appears whenever a constrained model has no
+matching step, so it does not prove that the bound is the reason.
 
 ## Labeling an action
 
@@ -190,8 +209,9 @@ timestamp is available to tell us why the intermediate state is missing.
 | Passing fault | Expected rejection with matching fault evidence | Check the injection and [its scope](obligations.md) |
 | `ObligationError` | Missed activation, survived fault or incorrect rejection | Check predicate, injection and observation number |
 | `TraceMismatch` | No path fits the samples and required predicates | First unmatched sample, projection, model and code |
-| `ValueError` | Invalid or incomplete evidence | Missing fields, unsupported values, fewer than two samples |
-| `ToolError` | No reliable verdict | Java, jar, model syntax, time limit or TLC output |
+| `PropertyViolation` | The model breaks an invariant of its own `.cfg` | The [path](existing-project.md#when-the-model-breaks-its-own-rule) under "TLA+ models", then the model or the invariant |
+| `ValueError` | Invalid or incomplete evidence or configuration | Missing fields, unsupported values, fewer than two samples, the named section of the `.cfg` |
+| `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output |
 
 Inspect `TraceMismatch.observation` and `TraceMismatch.details` for the
 one-based location, changed fields, label, predecessor count and legal
@@ -203,12 +223,16 @@ reported as universally failed. The terminal shows up to five alternatives.
 An assertion or exception in the test body keeps its original traceback.
 The additional TLA+ section checks the recorded prefix, even on a failed
 fault challenge. Fewer than two observations give an unavailable diagnosis.
-No failed body earns evidence. Use `pytest --tla-model-check` for configured standalone profiles. To check an
-invariant on **every reachable state** run TLC separately over the unrestricted
-model. For the included example, from the repository root, run
+No failed body earns evidence.
+
+A trace check already requires the invariants in the `.cfg` of **every reachable state**
+of the model. A direct `Contract.check` and `coverage.explore` raise `PropertyViolation`
+with the complete path. To check deadlock or a temporal property, run
+`pytest --tla-model-check` over the [configured profiles](existing-project.md#set-up-the-project).
+For the included example, from the repository root, run
 
 ```sh
-(cd examples && java -cp "$TLA2TOOLS_JAR" tlc2.TLC -config Approval.cfg Approval)
+python -m pytest --tla-model-check -k approval
 ```
 
 A `ToolError` message names the problem without the raw tool output, which can
@@ -224,26 +248,34 @@ explains the observations. It cannot prove correctness for untested inputs,
 other schedules, hidden side effects or eventual progress. An incomplete
 model or an observer that misses a write can hide a defect.
 
+A trace that stops early is legal, so a test whose order is paid and never shipped
+passes. Use a [scenario](obligations.md) to require that a test reaches a given state.
+Use a [temporal property](existing-project.md#check-that-something-happens-in-the-end)
+to check that the model always reaches it. Neither one shows that the application
+makes progress outside the test.
+
 A graph needs memory for all reachable states and transitions, once per xdist worker
 that uses it. A timeout or unexpected TLC output raises `ToolError` and leaves
 the trace unresolved.
 
 ## Supported input
 
-- Supply a trusted `.tla` file with `Init` and `Next`. Use simple identifiers.
-  Reserve `PytestTrace` and the wrapper's `PT` names. A Python `Contract` without
-  `config=` generates its own configuration. [Named models](existing-project.md)
-  and contracts with an explicit configuration carry supported bindings and
-  state predicates into the generated trace check. Use a small TLA+ wrapper to
-  instantiate constants, define an alternative initial condition or project
-  a record onto named scalar operators.
+- Supply a trusted `.tla` file. [Named models](existing-project.md) and contracts with
+  `config=` use the
+  [sections of the project's `.cfg`](existing-project.md#configuration-compatibility) that
+  apply to a trace. A Python `Contract` without `config=` uses the operators `Init` and
+  `Next`. Use simple identifiers for fields and predicates.
+  Reserve `PytestTrace` and the wrapper's `PT` names. Use a small TLA+ wrapper to
+  define an alternative initial condition or project a record onto named scalar operators.
 - Each sample must supply exactly the declared fields. Use booleans, small
   integers or printable ASCII strings. Contract checks, checkpoints and
   coverage compare fields in contract order. An `IntEnum` matches its integer
   value. Booleans remain distinct from integers, even for `False` and `0`.
   A contract check stops at the first field that differs. It raises `ToolError`
-  if the sample and the model have incompatible types for that field. Prefer
-  stable aliases over database IDs.
+  if the sample and the model have incompatible types for that field. A
+  [model value](existing-project.md#observe-a-model-value) matches the string of its name.
+  A field that holds one in some state can have any type, so a wrong type there is a
+  mismatch. Prefer stable aliases over database IDs.
   Keep sensitive values out of traces and TLC diagnostics.
 - Use one marker per test and one ordered stream per execution. Each
   [Hypothesis example](regression.md#check-generated-examples) has its own

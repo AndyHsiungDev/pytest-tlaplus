@@ -7,7 +7,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from pytest_tlaplus import ToolError
+from pytest_tlaplus import Contract, ToolError, TraceMismatch
 from pytest_tlaplus._config import TraceConfig
 from pytest_tlaplus._graph import permitted, variables, view_source
 from pytest_tlaplus._reuse import load
@@ -50,12 +50,47 @@ def test_complete_view_includes_hidden_variables(tmp_path):
     names = variables(model.module)
     assert names == ("banned", "visits")
     source = view_source(model.module, names, model.fields, model.invariants)
-    assert "PTview == <<banned, visits, visits, FewVisits>>" in source
+    assert "PTview == {<<banned, visits, visits, FewVisits>>}" in source
     graph = load(model.module, model._settings, model.fields, model.invariants)
     assert len(graph.nodes) == 8
     assert sum(map(len, graph.edges.values())) == 16
     assert sum("FewVisits" in n.failed for n in graph.nodes.values()) == 2
     assert len(permitted(graph, frozenset({"FewVisits"})).nodes) == 6
+
+
+def test_a_view_as_long_as_its_parameters_is_read(tmp_path):
+    # TLC prints a tuple under variable names if it is as long as the number of constants
+    # and variables behind it, here `Limit` and `sold`.
+    module = tmp_path / "Seats.tla"
+    module.write_text(r"""---- MODULE Seats ----
+EXTENDS Naturals
+CONSTANT Limit
+VARIABLE sold
+Init == sold = 0
+Next == sold < Limit /\ sold' = sold + 1
+free == Limit - sold
+====
+""")
+    config = module.with_suffix(".cfg")
+    config.write_text("INIT Init\nNEXT Next\nCONSTANT Limit = 2\n")
+    seats = Contract(module, ("free",), config=config)
+    seats.check([{"free": 2}, {"free": 1}])
+    with pytest.raises(TraceMismatch, match="observation 2"):
+        seats.check([{"free": 2}, {"free": 0}])
+
+
+def test_a_state_that_tlc_prints_on_several_lines_is_read(tmp_path):
+    module = tmp_path / "Wide.tla"
+    names = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
+    module.write_text(f"""---- MODULE Wide ----
+VARIABLES {", ".join(names)}
+Init == {" /\\ ".join(f'{name} = "{name} {name} {name}"' for name in names)}
+Next == UNCHANGED <<{", ".join(names)}>>
+====
+""")
+    node, = load(module, TraceConfig(), ("alpha", "kappa"), ()).nodes.values()
+    assert node.row == {"alpha": "alpha alpha alpha", "kappa": "kappa kappa kappa"}
+    assert node.values == {name: f"{name} {name} {name}" for name in names}
 
 
 def test_inherited_variables_and_escaped_scalars(tmp_path):
@@ -73,7 +108,7 @@ Start == i = -5 /\ name = "a \"quotes\" and \\ \\n , <> <<"
 Step == i' = 1 /\ UNCHANGED name
 ====
 """)
-    graph = load(module, TraceConfig("Start", "Step"), ("name", "i"), ())
+    graph = load(module, TraceConfig("INIT Start\nNEXT Step\n"), ("name", "i"), ())
     start, = graph.initial
     expected = {"name": r'a "quotes" and \ \n , <> <<', "i": -5}
     assert graph.nodes[start].values == graph.nodes[start].row == expected

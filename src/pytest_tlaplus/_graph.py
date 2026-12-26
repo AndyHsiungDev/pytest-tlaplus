@@ -2,9 +2,9 @@
 
 import json
 import re
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache, cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 from . import _tlc, _tools
 from ._config import TraceConfig
 from ._projection import Projection, Scalar, literal
-from ._tlc import Search
+from ._tlc import PropertyViolation, Search
 from ._tools import ToolError
 from ._watch import Revision
 
@@ -28,6 +28,10 @@ def _value(text: str) -> Scalar | dict[str, str]:
     if text.startswith('"'):
         return json.loads(text, strict=False)
     return {"tla": text}
+
+
+class ModelValue(str):
+    """The literal of a string that an observation holds in place of a model value."""
 
 
 class Node(NamedTuple):
@@ -51,6 +55,10 @@ class Node(NamedTuple):
         return {field: _value(text) for field, text in zip(self.fields, self.key)}
 
 
+# The action into each state and the state itself. The first action is None.
+Steps = tuple[tuple[str | None, Node], ...]
+
+
 # Tests in a session share graphs, so a graph is read-only once built.
 @dataclass(frozen=True)
 class Graph:
@@ -58,6 +66,8 @@ class Graph:
     initial: frozenset[str]
     edges: Mapping[str, tuple[tuple[str, str], ...]]
     dependencies: Mapping[str, str]
+    # The path that TLC found to a state that breaks an invariant. The graph can lack that state.
+    violation: Steps | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "nodes", MappingProxyType(dict(self.nodes)))
@@ -69,12 +79,22 @@ class Graph:
         return frozenset(action for edges in self.edges.values() for action, _ in edges)
 
     @cached_property
+    def named(self) -> frozenset[str]:
+        """The fields that hold a model value in some state."""
+        return frozenset(field for node in self.nodes.values() for field, text in zip(node.fields, node.key)
+                         if isinstance(text, ModelValue))
+
+    @cached_property
     def _permitted(self) -> dict[frozenset[str], "Graph"]:
+        return {}
+
+    @cached_property
+    def _counterexamples(self) -> dict[frozenset[str], "Steps | None"]:
         return {}
 
     def __reduce__(self):
         # Read-only mappings cannot be pickled, and exceptions carry graphs.
-        return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies))
+        return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies), self.violation)
 
 
 def _declarations(xml: str, name: str) -> tuple[str, ...]:
@@ -149,29 +169,29 @@ def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
 def view_source(
     module: Path, variables: tuple[str, ...], fields: tuple[str, ...], rules: tuple[str, ...],
 ) -> str:
-    # TLC uses VIEW for fingerprinting. Omitting any variable could merge states.
+    # TLC uses VIEW for fingerprinting. Omitting any variable could merge states. A tuple
+    # that is not in a set can come out under the wrong variable names instead.
     expressions = ", ".join((*variables, *fields, *rules))
     return f"""---- MODULE PytestTrace ----
 EXTENDS {module.stem}
-PTview == <<{expressions}>>
+PTview == {{<<{expressions}>>}}
 ====
 """
 
 
+# The label of a state, which TLC pads if it takes several lines.
+_VIEW = re.compile(r"\{ ?<<(.*)>> ?\}")
 _TOKENS = re.compile(r'"(?:\\.|[^"\\])*"|<<|>>|[][{}(),"]')
 _CLOSE = {"<<": ">>", "[": "]", "(": ")", "{": "}"}
 
 
-def _components(text: str) -> list[str]:
+def _components(contents: str) -> list[str]:
     """
-    Splits a printed VIEW tuple at its outer commas.
+    Splits the contents of a printed VIEW tuple at their outer commas.
 
     Raises
-        ValueError: the text is not one balanced tuple.
+        ValueError: the brackets are not balanced, or a component is empty.
     """
-    if not text.startswith("<<") or not text.endswith(">>"):
-        raise ValueError("expected a VIEW tuple")
-    contents = text[2:-2]
     parts, stack = [], []
     start = 0
     for token in _TOKENS.finditer(contents):
@@ -192,7 +212,8 @@ def _components(text: str) -> list[str]:
 
 # A scalar as a label holds it, without a comma, an inner quote or an escape. If every piece
 # between two ", " is one of these, no comma was part of a value.
-_SIMPLE = re.compile(r'-?\d+|TRUE|FALSE|\\"[^"\\,\x00-\x1f]*\\"')
+_SIMPLE = re.compile(r'-?\d+|[A-Za-z0-9_]+|\\"[^"\\,\x00-\x1f]*\\"')
+_MODEL_VALUE = re.compile(r"[A-Za-z0-9_]+")
 
 
 def _simple(piece: str) -> str:
@@ -215,6 +236,7 @@ def _node_reader(
     # A field can also be a variable. Both columns must then agree.
     twins = [(field, names.index(field), i) for i, field in enumerate(fields, first) if field in names]
     simple = cache(_simple)
+    origins = {}
 
     @cache
     def valid(text: str) -> str:
@@ -224,9 +246,15 @@ def _node_reader(
     @cache
     def projected(field: str, text: str) -> str:
         value = _value(text)
-        if isinstance(value, dict):
+        if not isinstance(value, dict):
+            result = literal(value)
+        elif _MODEL_VALUE.fullmatch(text):
+            result = ModelValue(literal(text))
+        else:
             raise ValueError(f"expected a scalar projection for {field}")
-        return literal(value)
+        if origins.setdefault((field, result), text) != text:
+            raise ValueError(f'{field} holds both {result} and {result[1:-1]}, which an observation cannot tell apart')
+        return result
 
     @cache
     def failed(truth: tuple[str, ...]) -> frozenset[str]:
@@ -235,12 +263,13 @@ def _node_reader(
         return frozenset(rule for rule, value in zip(rules, truth) if value == "FALSE")
 
     def read(label: str) -> Node:
-        if not label.startswith("<<") or not label.endswith(">>"):
+        view = _VIEW.fullmatch(label)
+        if not view:
             raise ValueError("expected a VIEW tuple")
         try:
-            texts = tuple(map(simple, label[2:-2].split(", ")))
+            texts = tuple(map(simple, view[1].split(", ")))
         except LookupError:
-            texts = tuple(map(valid, _components(json.loads(f'"{label}"'))))
+            texts = tuple(map(valid, _components(json.loads(f'"{view[1]}"'))))
         if len(texts) != last + len(rules):
             raise ValueError("wrong VIEW arity")
         for field, variable, column in twins:
@@ -277,9 +306,38 @@ _NODE = re.compile(r'(-?\d+) \[label="(.*)"(,style = filled)?\];?')
 _EDGE = re.compile(r'(-?\d+) -> (-?\d+) \[label="([^"\\]+)",.*\];')
 
 
-def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph:
+# The search summary follows the last state.
+_STEP = re.compile(r"\d+: <(\w+) [^\n]*>\n(.+?)(?:\n\d+ states generated, .*)?", re.S)
+
+
+def _steps(states: tuple[str, ...], read: Callable[[str], Node]) -> Steps | None:
     """
-    Reads a dump whose view holds the variables, `fields` and `rules`.
+    Reads a counterexample whose states are printed as their view, like the graph labels.
+
+    Raises
+        ToolError: a state cannot be read, or the last one breaks no rule.
+    """
+    steps = []
+    for state in states:
+        step = _STEP.fullmatch(state.strip())
+        try:
+            if not step:
+                raise ValueError("expected an action and a state")
+            # A graph label is the same text with escapes.
+            steps.append((step[1] if steps else None, read(json.dumps(step[2])[1:-1])))
+        except ValueError as exc:
+            raise ToolError(f"Invalid TLC counterexample: {exc}") from exc
+    if steps and not steps[-1][1].failed:
+        raise ToolError("Invalid TLC counterexample: no broken rule")
+    return tuple(steps) or None
+
+
+def decode(
+    dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...], *, bounded: bool = False,
+) -> Graph:
+    """
+    Reads a dump whose view holds the variables, `fields` and `rules`. TLC counts the states
+    that a constraint excludes but does not print them, so a `bounded` dump can lack edges.
 
     Raises
         ToolError: the dump is incomplete or contradicts itself or the search summary.
@@ -306,14 +364,15 @@ def decode(dump: Dump, fields: tuple[str, ...], rules: tuple[str, ...]) -> Graph
                 initial.add(key)
         elif "->" in line or "[label=" in line:
             raise ToolError("Unsupported TLC graph entry")
-    generated = search.generated_initial + sum(map(len, edges.values()))
-    if (len(initial), generated, len(nodes)) != (search.initial, search.generated, search.distinct):
+    absent = search.generated - search.generated_initial - sum(map(len, edges.values()))
+    if ((len(initial), len(nodes)) != (search.initial, search.distinct)
+            or absent < 0 or absent and not bounded):
         raise ToolError("Incomplete TLC graph or missing action labels")
     if edges.keys() - nodes.keys() or any(t not in nodes for group in edges.values() for _, t in group):
         raise ToolError("Unknown TLC graph endpoint")
     graph = Graph(nodes, frozenset(initial), {
         k: tuple(dict.fromkeys(group)) for k, group in edges.items()
-    }, search.dependencies)
+    }, search.dependencies, _steps(search.counterexample, read))
     reachable, depth = _reachable(graph, set())
     if reachable != nodes.keys() or depth != search.depth:
         raise ToolError("Inconsistent TLC graph reachability or depth")
@@ -333,15 +392,25 @@ def export(
         ToolError: SANY or TLC gives no complete answer, or a module changed while TLC ran.
     """
     names = names or variables(module, timeout=timeout)
-    try:
-        (work / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
-        (work / "PytestTrace.cfg").write_text(
-            f"INIT {settings.init}\nNEXT {settings.next}\nVIEW PTview\n{settings.constants}"
-        )
-        search = _tlc._run(module, work, "PytestTrace", None,
-                           "-view", "-dump", "dot,actionlabels", "graph.dot",
+
+    def explore(folder: Path, checked: tuple[str, ...]) -> Dump:
+        (folder / "PytestTrace.tla").write_text(view_source(module, names, fields, rules))
+        (folder / "PytestTrace.cfg").write_text(
+            f"{settings.behavior}VIEW PTview\n" + "".join(f"INVARIANT {name}\n" for name in checked))
+        search = _tlc._run(module, folder, "PytestTrace", None,
+                           "-view", "-dump", "dot,actionlabels", "graph.dot", checked=bool(checked),
                            timeout=timeout, revisions=revisions, jvm=_tools.QUICK)
-        return Dump(names, search, (work / "graph.dot").read_text())
+        return Dump(names, search, (folder / "graph.dot").read_text())
+
+    try:
+        try:
+            return explore(work, settings.checked)
+        except PropertyViolation as exc:
+            # TLC stops there, but the trace still needs a verdict from the whole graph.
+            whole = work / "whole"
+            whole.mkdir()
+            dump = explore(whole, ())
+            return dump._replace(search=replace(dump.search, counterexample=exc.states))
     except (OSError, UnicodeError) as exc:
         raise ToolError(f"Cannot stage or read TLC graph: {exc}") from exc
 
@@ -360,7 +429,7 @@ def build(
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         dump = export(module, settings, fields, rules, Path(directory),
                       timeout=timeout, revisions=revisions)
-    return decode(dump, fields, rules)
+    return decode(dump, fields, rules, bounded=bool(settings.bounds))
 
 
 def permitted(graph: Graph, required: frozenset[str]) -> Graph:
@@ -392,3 +461,35 @@ def _permit(graph: Graph, required: frozenset[str]) -> Graph:
         for k, group in graph.edges.items() if k in reachable
     }
     return Graph(nodes, initial, edges, graph.dependencies)
+
+
+def counterexample(graph: Graph, required: frozenset[str]) -> Steps | None:
+    """
+    Finds a shortest path from an initial state to one that breaks a required rule.
+    Returns None if every reachable state satisfies the rules.
+    """
+    # Every check of a session asks for it.
+    if required not in graph._counterexamples:
+        graph._counterexamples[required] = _shortest(graph, required)
+    return graph._counterexamples[required]
+
+
+def _shortest(graph: Graph, required: frozenset[str]) -> Steps | None:
+    nodes = graph.nodes
+    if graph.violation:
+        return graph.violation
+    if not any(node.failed & required for node in nodes.values()):
+        return None
+    # The order follows state contents, because fingerprints differ between runs.
+    parents = {key: None for key in sorted(graph.initial, key=lambda key: nodes[key].texts)}
+    pending = deque(parents)
+    while not nodes[key := pending.popleft()].failed & required:
+        for action, target in sorted(graph.edges.get(key, ()), key=lambda edge: (edge[0], nodes[edge[1]].texts)):
+            if target not in parents:
+                parents[target] = action, key
+                pending.append(target)
+    path = []
+    while step := parents[key]:
+        path.append((step[0], nodes[key]))
+        key = step[1]
+    return ((None, nodes[key]), *reversed(path))

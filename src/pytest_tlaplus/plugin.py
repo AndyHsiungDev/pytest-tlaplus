@@ -294,6 +294,10 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
             terminalreporter.write_line(
                 f"Standalone {name}: {summary['generated']} generated, {summary['distinct']} distinct states"
             )
+    if violations := verdict.report.get("model_violations"):
+        terminalreporter.write_sep("=", "TLA+ models")
+        for text in violations:
+            terminalreporter.write_line(text)
     if verdict.lines:
         terminalreporter.write_sep("=", "TLA+ obligations")
         for line in verdict.lines:

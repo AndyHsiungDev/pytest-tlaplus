@@ -32,9 +32,11 @@ It needs Java and [TLA+ tools 1.7.4](https://github.com/tlaplus/tlaplus/releases
 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`. In a repository of an organization, show
 the user these dependencies before you install them.
 
-The script also adds each model to `pytest-tlaplus.toml`. If a configuration uses a specification formula, sets
-or model values, it writes a small adapter, `<Model>Trace.tla`, beside the model and checks
-that both allow the same steps. It never changes the model.
+The script also adds each model to `pytest-tlaplus.toml`. If a variable holds a record or a function, it writes a
+small adapter, `<Model>Trace.tla`, beside the model and checks that both allow the same steps. With pytest-tlaplus
+0.3.0 or earlier it also does that for a specification formula, sets and model values. It never changes the model.
+After an update of the plugin, `--check` can therefore report tests as stale although no model changed. Run the script
+again, and delete the adapters that it lists as `unused`.
 
 It exits with status 1 if a model was not scaffolded or an existing driver lacks a method, and says what to do. For
 `not scaffolded` and `arguments unknown`, use the table at the end of [references/binding.md](references/binding.md). Never edit a specification to get past a message without asking.

@@ -155,7 +155,7 @@ def test_mismatched_draws_with_same_set(workers):
 
 @pytest.mark.parametrize("problem", [
     "action", "failure", "bad json", "version", "declaration", "extra node", "phase", "count", "kind", "revision",
-    "dependency", "missing", "duplicate", "worker error", "worker loss",
+    "dependency", "missing", "duplicate", "worker error", "worker loss", "broken model",
 ])
 def test_untrusted_transport(workers, problem):
     control, fault = workers
@@ -163,6 +163,8 @@ def test_untrusted_transport(workers, problem):
     row = data["outcomes"][0]
     if problem == "failure":
         row["failures"].append(dict(kind="TraceMismatch"))
+    if problem == "broken model":
+        row["violation"] = "Approval: the model can reach a state that breaks Decided"
     if problem == "action":
         row["actions"][0].pop("reachable")
     if problem == "version":

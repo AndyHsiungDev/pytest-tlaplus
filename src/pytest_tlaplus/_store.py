@@ -22,7 +22,7 @@ except ImportError:
     # On Windows no process waits for another, so each one builds the graphs that it needs.
     flock = None
 
-_SUMMARY = ("initial", "generated_initial", "depth", "generated", "distinct", "dependencies")
+_SUMMARY = ("initial", "generated_initial", "depth", "generated", "distinct", "dependencies", "counterexample")
 _SEAL = sha256().digest_size
 
 
@@ -61,7 +61,7 @@ class Store:
             # The name of a file can change, so the record itself says what it belongs to.
             if record["name"] != path.name:
                 return None
-            search = Search(counterexample=(), **{name: record[name] for name in _SUMMARY})
+            search = Search(**{name: record[name] for name in _SUMMARY})
             return Dump(tuple(record["variables"]), search, text)
         except (OSError, ValueError, LookupError, TypeError, zlib.error):
             return None

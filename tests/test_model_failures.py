@@ -201,7 +201,7 @@ NODE = r"(?m)^(-?\d+ \[label=.*style = filled.*)$"
 @pytest.mark.parametrize(("damage", "message"), [
     (lambda result, work: (work / "graph.dot").unlink(), "Cannot stage or read TLC graph"),
     (graph(lambda text: re.sub(NODE, r"\1\n\1", text, count=1)), "Duplicate TLC graph node"),
-    (graph(lambda text: text.replace('label="<<', 'label="<<0, ', 1)), "wrong VIEW arity"),
+    (graph(lambda text: text.replace('label="{<<', 'label="{<<0, ', 1)), "wrong VIEW arity"),
     (graph(lambda text: re.sub(r'(?m)^(-?\d+ -> -?\d+) .*$', r"\1;", text, count=1)),
      "Unsupported TLC graph entry"),
     (graph(lambda text: re.sub(r"(?m)^-?\d+ -> .*\n", "", text, count=1)), "missing action labels"),

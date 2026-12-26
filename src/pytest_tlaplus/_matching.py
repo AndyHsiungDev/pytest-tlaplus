@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from ._projection import Trace
 from ._tools import ToolError
 
 if TYPE_CHECKING:
-    from ._graph import Graph
+    from ._graph import Graph, Steps
 
 Edge = tuple[str, str, str]
 Key = tuple[str, ...]
@@ -38,6 +39,8 @@ class Match:
     kind: str = "control"
     violates: str | None = None
     counterexample: tuple[str, ...] | None = None
+    # The path on which the model breaks an invariant of its own configuration.
+    violation: str | None = None
 
     @cached_property
     def paths(self) -> Paths | None:
@@ -51,10 +54,11 @@ def _kind(literal: str) -> str:
     return "boolean" if literal in ("TRUE", "FALSE") else "integer"
 
 
-def _agrees(fields: tuple[str, ...], state: Key, observed: Key) -> bool:
+def _agrees(graph: Graph, fields: tuple[str, ...], state: Key, observed: Key) -> bool:
     """
     Compares fields in contract order and stops at the first difference, as TLC does for
-    a conjunction. A later field may then hold another type.
+    a conjunction. A later field may then hold another type. A model value differs from
+    every value of another type.
 
     Raises
         ToolError: the first field that differs holds values of two types.
@@ -62,7 +66,7 @@ def _agrees(fields: tuple[str, ...], state: Key, observed: Key) -> bool:
     if state == observed:
         return True
     field, actual, expected = next(item for item in zip(fields, state, observed) if item[1] != item[2])
-    if _kind(actual) != _kind(expected):
+    if _kind(actual) != _kind(expected) and field not in graph.named:
         raise ToolError(f"Cannot check equality of {_kind(actual)} and {_kind(expected)} for {field}")
     return False
 
@@ -114,6 +118,8 @@ def rejection_text(details: dict) -> str:
     if details["label"] is not None:
         lines.append(f"Label    {details['label']!r}")
     lines.append(f"Predecessors {details['predecessor_count']}, candidates {details['candidate_count']}")
+    if "bounds" in details:
+        lines.append(f"Bounds   {', '.join(details['bounds'])}. TLC does not explore beyond them")
 
     failures = details["rule_failures"]
     if failures:
@@ -135,6 +141,24 @@ def rejection_text(details: dict) -> str:
     if len(alternatives) > 5:
         lines.append(f"  {len(alternatives) - 5} omitted")
     return "\n  " + "\n  ".join(lines)
+
+
+def violation_text(module: str, config: str, required: frozenset[str], steps: Steps) -> str:
+    """
+    Explains that a model breaks its own configuration. The first line stands alone, and
+    the path holds every model variable as TLA+ text.
+    """
+    rules = ", ".join(sorted(steps[-1][1].failed & required))
+    names = [action or "Initial" for action, _ in steps]
+    width = max(map(len, names))
+    lines = [f"{module}: the model can reach a state that breaks {rules}, which {config} requires"]
+    for name, (_, node) in zip(names, steps):
+        # TLC wraps long values.
+        values = (re.sub(r"\n\s*", " ", text) for text in node.texts)
+        state = ", ".join(f"{variable} = {value}" for variable, value in zip(node.names, values))
+        lines.append(f"  {name:<{width}}  {state}")
+    lines.append("  Correct the model or the invariant. Until then no trace check of this model can pass")
+    return "\n".join(lines)
 
 
 def match(
@@ -165,7 +189,7 @@ def match(
         else:
             candidates = [(None, None, target) for target in graph.initial]
 
-        matching = [e for e in candidates if _agrees(fields, nodes[e[2]].key, observed)]
+        matching = [e for e in candidates if _agrees(graph, fields, nodes[e[2]].key, observed)]
 
         actions = allowed[index] if allowed else None
         selected = matching if actions is None else [e for e in matching if e[1] in actions]

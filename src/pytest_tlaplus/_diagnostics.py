@@ -78,6 +78,9 @@ def describe(
         kind = next((cls.__name__ for cls in (ToolError, TraceMismatch, ObligationError, ValueError)
                      if isinstance(error, cls)), type(error).__name__)
         record.update(kind=kind, message=str(error), observation=getattr(error, "observation", None))
+        if kind == "PropertyViolation":
+            # The session reports the path once for all tests of the model.
+            record["message"] = record["message"].partition("\n")[0]
         if transcript := getattr(error, "transcript", ""):
             record["transcript"] = transcript if explain else None
     if result is None:
@@ -108,6 +111,8 @@ def render(record: dict) -> str:
         lines = [f"{record['kind']}: {record['message']}"]
         if record["kind"] == "ObligationError" and "rejected" in record:
             lines[0] += rejection_text(record)
+        if record["kind"] == "PropertyViolation":
+            lines.append('  See "TLA+ models" at the end of the run for the path to this state')
         if "transcript" in record:
             lines.append(record["transcript"] or "  Use --tla-explain to see the tool output")
     elif record["verdict"] == "fault":

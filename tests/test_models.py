@@ -149,16 +149,15 @@ def test_standalone_honors_deadlock_and_unbound_constant(project):
     assert "ToolError" in failure and "InitialStatus" in failure
 
 
-@pytest.mark.parametrize(("extra", "setting"), [
-    ("CONSTRAINT Allowed", "CONSTRAINT"), ("CONSTANT X <- Y", "<-"),
-    ("ACTION_CONSTRAINT Bound", "ACTION_CONSTRAINT"), ("SPECIFICATION Spec", "SPECIFICATION"),
-    ("CONSTANT C = {1,2}", "C"), ("PROPERTY EventuallyPaid", "PROPERTY"),
+@pytest.mark.parametrize(("extra", "named"), [
+    ("CONSTRAINT Allowed", "Allowed"), ("ACTION_CONSTRAINT Bound", "Bound"),
+    ("CONSTANT InitialStatus <- Status", "Status"), ("SPECIFICATION Spec", "SPECIFICATION"),
 ])
-def test_unsupported_trace_settings_are_not_dropped(project, extra, setting):
+def test_a_setting_that_does_not_fit_the_model_is_not_a_mismatch(project, extra, named):
     cfg = project / "specs/Order.cfg"
     cfg.write_text(cfg.read_text() + extra + "\n")
     output = run(project, "-m", "tla", ok=False)
-    assert "models.order" in output and setting in output and "wrapper" in output
+    assert "ToolError: TLC cannot check Order." in output and named in output
     assert "TraceMismatch" not in output
 
 

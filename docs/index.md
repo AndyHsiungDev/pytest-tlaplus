@@ -1,7 +1,8 @@
 # pytest-tlaplus
 
 Lightweight formal verification for pytest. Check whether a test's **observed
-behavior is allowed by a TLA+ model**. Start with one fixture and one marked
+behavior is allowed by a TLA+ model**, and check the safety and liveness properties
+of the model itself from pytest. Start with one fixture and one marked
 test. The plugin depends only on pytest and runs the TLC model checker through Java.
 
 Suppose an approval endpoint returns success but never saves the decision.
@@ -15,6 +16,7 @@ approval, pytest reports the first observation it cannot explain.
 FastAPI response, then check payment and shipping together.
 
 Already have a model and tests? [Check the model and reuse a fixture](existing-project.md).
+Trace checks read the `.cfg` that you already run in TLC.
 
 ## How it works
 
@@ -27,9 +29,18 @@ consistent path** through all snapshots. If the body failed, its traceback
 stays and the trace result follows it. A checker error fails the test
 separately from a mismatch.
 
-Running TLC on the standalone model answers a different question. It checks
-whether a rule can fail anywhere within the model's configured bounds.
-A passing pytest trace covers the execution you actually observed.
+Running TLC on the standalone model with `pytest --tla-model-check` answers a
+different question. It checks whether a rule can fail anywhere within the model's
+configured bounds. A passing pytest trace covers the execution you actually observed.
+
+| Check | What it covers | Safety | Liveness |
+| --- | --- | --- | --- |
+| `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold. The model must also keep the invariants of its own `.cfg` | Not checked |
+| `pytest --tla-model-check` | Every reachable state of the model, without your Python code | Invariants and deadlock | Temporal properties |
+
+A trace is finite, so it can show that something bad happened but not that something
+good never will. To check that every paid order ships in the end, add a
+[temporal property to the model](existing-project.md#check-that-something-happens-in-the-end).
 
 - [Runtime and limitations](runtime.md) explains what a passing trace means and how to read failures.
 - [Verification contracts](verification-contracts.md) explains how to specify model fields and predicates.

@@ -97,6 +97,12 @@ jar or timeout cannot. An invariant rejection names the rules that excluded the 
 The application cause still requires investigation. A control and its challenges run independently, so never
 depend on their execution order.
 
+If the model has a [`CONSTRAINT`](runtime.md#choosing-bounds), a fault can also be rejected
+because the trace leaves the bounds. The model may allow that step, so the rejection does not
+show that the test catches a defect. The summary and the report name the constraints next to
+the `PASS` of such a fault, for example `(Small may be the reason for the rejection)`. Raise
+the bound until the control and the fault both stay well inside it.
+
 ## Variable-length faults and known violations
 
 If retries move a defect to a different position, use a synchronous predicate
@@ -127,6 +133,9 @@ required. At least one path must match all rows, labels and other rules.
 Every matching path must violate the monitored rule somewhere. The position
 can differ across paths. A healthy path defeats the claim and
 `--tla-explain` can show it. Combining faults and `violates` is invalid.
+Name the rule in the contract or the trace table, not under `INVARIANT` in the `.cfg`.
+There it would apply to [the whole model](existing-project.md#when-the-model-breaks-its-own-rule),
+and every check would fail.
 A known violation counts only for its own obligation and cannot supply
 healthy coverage, mutation baselines or Git evidence.
 

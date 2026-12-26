@@ -53,11 +53,16 @@ def test_doctor_dependencies_and_trace_compatibility(project):
     assert "standalone ready" in output and "trace ready" in output and "1.7.4" in output
     assert before == contents()
     cfg = project / "specs/Order.cfg"
-    cfg.write_text(cfg.read_text() + "CONSTRAINT PaymentBeforeShipping\n")
+    original = cfg.read_text()
+    cfg.write_text(original + "CONSTRAINT PaymentBeforeShipping\n")
+    assert "trace ready" in cli(project, "doctor")
+    cfg.write_text(original + "CONSTRAINT Missing\n")
     output = cli(project, "doctor", ok=False)
-    assert "standalone ready" in output and "CONSTRAINT" in output and "wrapper" in output
-    assert "1 passed" in run(project, "--tla-model-check")
-    cfg.write_text(cfg.read_text().split("CONSTRAINT")[0])
+    assert "standalone ready" in output and "Missing" in output and "trace ready" not in output
+    cfg.write_text(original + "ALIAS Short\n")
+    output = cli(project, "doctor", ok=False)
+    assert "standalone ready" in output and "ALIAS" in output and "trace ready" not in output
+    cfg.write_text(original)
     (project / "specs/OrderStates.tla").unlink()
     output = cli(project, "doctor", ok=False)
     assert "OrderStates" in output and "standalone ready" not in output
