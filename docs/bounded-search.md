@@ -229,7 +229,7 @@ Apalache 0.63.0's `apalache-mc` on `PATH`. The comparison uses the typed
 [Delivery model](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/Delivery.tla), two actions and two steps.
 
 ```sh
-uv pip install -e '.[generation,comparison]'
+uv pip install -e . --group generation --group comparison
 .venv/bin/python -m examples.compare
 .venv/bin/pytest -q tests/test_replay.py
 ```

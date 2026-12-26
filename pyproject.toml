@@ -56,7 +56,9 @@ patch = ["subprocess"]
 [tool.coverage.paths]
 source = ["src/pytest_tlaplus", "*/site-packages/pytest_tlaplus"]
 
-[project.optional-dependencies]
+# Tools for working on this project. Unlike extras, groups stay out of the published
+# metadata.
+[dependency-groups]
 examples = ["django>=5.2", "fastapi", "httpx", "anyio>=4", "aiosqlite>=0.20"]
 generation = ["hypothesis>=6"]
 comparison = ["z3-solver"]

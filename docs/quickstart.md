@@ -139,7 +139,8 @@ checks each example before returning control to Hypothesis.
 From the repository root with the jar configured, run
 
 ```sh
-python -m pip install -e '.[examples,generation]'
+python -m pip install --upgrade pip  # --group needs pip 25.1 or later
+python -m pip install -e . --group examples --group generation
 python -m pytest -q examples/test_fastapi.py examples/test_django.py
 ```
 
