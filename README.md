@@ -13,7 +13,7 @@ the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
 > **300 trace checks add 0.2 seconds to a test run.** TLC explores a model once, and
 > every later test and session reuses the result. The first run adds 0.8 seconds for a
-> model with 4,945 states. Running TLC for every test took more than six minutes.
+> model with 4,945 states. Version 0.2.1 took four minutes.
 > [See the benchmarks](https://pytest-tlaplus.readthedocs.io/en/latest/benchmarks/).
 
 ## Why does this project need to exist?
@@ -36,7 +36,8 @@ program did in a given test.
 A safety property says that something bad never happens, such as shipping an unpaid
 order. A liveness property says that something good happens in the end, such as shipping
 every paid order. A test ends after finitely many steps, so only the model check can
-decide liveness.
+decide liveness. [Add a liveness check](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/#check-that-something-happens-in-the-end)
+to a model that you already have.
 
 ![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
@@ -167,33 +168,27 @@ application. To write a first model, follow the
 [Regression workflow](https://pytest-tlaplus.readthedocs.io/en/latest/regression/) ·
 [Runnable examples](https://github.com/AndyHsiungDev/pytest-tlaplus/blob/main/examples/README.md)
 
-## Inspect a run
+## Benchmarks
 
-```sh
-python -m pytest --tla-explain --tla-report=traces.json
-```
+How long a whole pytest run takes if every test checks a trace against a model
+with 4,945 states:
 
-Failures show the first unmatched observation and the steps that the model
-allows instead. If the test body fails, pytest keeps its traceback and adds
-a check of the observations recorded up to that point.
+| Tests | Command | Baseline: 0.2.1 | 0.3.0, first run | 0.3.0, later runs | Without trace checks |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 100 | `pytest` | 80 s | 0.82 s | 0.26 s | 0.14 s |
+| 300 | `pytest` | 240 s | 0.99 s | 0.43 s | 0.21 s |
+| 500 | `pytest` | 401 s | 1.16 s | 0.61 s | 0.28 s |
+| 100 | `pytest -n auto` | 12 s | 1.36 s | 0.78 s | 0.64 s |
+| 300 | `pytest -n auto` | 32 s | 1.43 s | 0.84 s | 0.69 s |
+| 500 | `pytest -n auto` | 53 s | 1.49 s | 0.91 s | 0.72 s |
 
-| Option | Use |
-| --- | --- |
-| `--tla-explain` | Show a compatible path, hidden model values, actions that no passing control exercised and raw TLC output |
-| `--tla-report=FILE` | Write verified and failed traces and action coverage as JSON |
-| `--tla-partial` | Allow a selection that leaves out required cases, such as `-k control` |
-| `--tla-skip-missing-tools` | Skip the checks if Java or the TLA+ tools jar is missing |
-| `--tla-model-check` | Run only the configured model checks: invariants, deadlock and temporal properties |
+Version 0.2.1 started TLC for every test, which took 0.8 seconds each. Version 0.3.0
+starts it once, and later runs find the result in `.pytest_cache` until the model
+changes. With that result, a trace check takes 0.3 ms.
 
-Explained output and reports can contain sensitive application data. The
-optional pytest-xdist plugin can split scenarios across workers with `-n`.
-
-- [Scenarios and faults](https://pytest-tlaplus.readthedocs.io/en/latest/obligations/)
-  check that a test exercises the risk and catches the defect.
-- [Action labels](https://pytest-tlaplus.readthedocs.io/en/latest/runtime/#labeling-an-action)
-  tie an observation to a named model action.
-- [Liveness checks](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/#check-that-something-happens-in-the-end)
-  add a fairness assumption and a temporal property to a model.
+Measured on an 11-core Apple Silicon Mac with Python 3.13, Java 23 and TLC 1.7.4.
+The [benchmarks page](https://pytest-tlaplus.readthedocs.io/en/latest/benchmarks/)
+has other model sizes, CPU time and memory, and shows how to run them yourself.
 
 ## Limitations
 
