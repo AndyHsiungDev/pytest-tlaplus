@@ -11,33 +11,23 @@ behavior is allowed by a TLA+ model**, and check the safety and liveness propert
 of the model itself from pytest. The plugin depends only on pytest and runs
 the [TLC model checker](https://github.com/tlaplus/tlaplus) (Java dependency).
 
-> **300 trace checks add 0.2 seconds to a test run.** TLC explores a model once, and
-> every later test and session reuses the result. The first run adds 0.8 seconds for a
-> model with 4,945 states. Version 0.2.1 took four minutes.
-> [See the benchmarks](https://pytest-tlaplus.readthedocs.io/en/latest/benchmarks/).
 
 ## Why does this project need to exist?
 
-Correctness is a property of every state and transition. A TLA+ specification model can define rules,
-but it does not run against Python code. The specification can pass TLC model checks and the
-pytest tests can pass independently while the application still breaks a rule.
+Correctness is a property of all execution paths. TLA+ specification models can use model checks to find bugs and counterexamples in the rules, but it does not run against Python code (specifically tests).
 
-This project closes that gap by making the rules executable as a model, then
-judging the trace that the code produced. Model checking proves properties of
-a model within its configured bounds and testing samples points in a program.
-Trace checking links both by testing whether the model allows what the
-program did in a given test.
+This project closes that gap by making the rules executable as a data model, then validating the traces from the linked code. This project performs Model Checking (within its configured bounds) and Trace Checking (testing whether the model allows what the
+program executed) in a defined regression test.
 
 | Check | What it covers | Safety | Liveness |
 | --- | --- | --- | --- |
 | `@pytest.mark.tla(...)` | The states that one test observed in your application | The model must allow every step and the named invariants must hold. The model must also keep the invariants of its own `.cfg` | Not checked |
 | `pytest --tla-model-check` | Every reachable state of the model, without your Python code | Invariants and deadlock | Temporal properties |
 
-A safety property says that something bad never happens, such as shipping an unpaid
-order. A liveness property says that something good happens in the end, such as shipping
-every paid order. A test ends after finitely many steps, so only the model check can
-decide liveness. [Add a liveness check](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/#check-that-something-happens-in-the-end)
-to a model that you already have.
+A safety property states what should be disallowed, such as shipping an unpaid
+order. A liveness property states what result is considered good, such as shipping
+a paid order. Use [liveness checks](https://pytest-tlaplus.readthedocs.io/en/latest/existing-project/#check-that-something-happens-in-the-end)
+on your existing TLA+ specifications.
 
 ![Terminal demo: with the payment write removed, the ordinary test passes and the trace check fails at observation 2](https://raw.githubusercontent.com/AndyHsiungDev/pytest-tlaplus/main/docs/assets/demo.svg)
 
