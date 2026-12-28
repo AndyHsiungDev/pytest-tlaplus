@@ -170,7 +170,8 @@ to about 900 ms when eleven JVMs compete for the cores.
 ## Run it
 
 ```sh
-python -m pip install -e '.[benchmark]'
+python -m pip install --upgrade pip  # --group needs pip 25.1 or later
+python -m pip install -e . --group benchmark
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
 python -m pytest benchmarks -k "large and not xlarge"
 ```

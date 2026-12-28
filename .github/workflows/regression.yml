@@ -28,7 +28,7 @@ jobs:
       - name: Install the wheel with example dependencies
         run: |
           wheel=$(echo dist/*.whl)
-          python -m pip install "${wheel}[examples,generation]"
+          python -m pip install "$wheel" --group examples --group generation
       - name: Verify TLC binary
         run: |
           curl -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o "$RUNNER_TEMP/tla2tools.jar"

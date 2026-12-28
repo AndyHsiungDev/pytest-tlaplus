@@ -43,7 +43,7 @@ jobs:
           uv pip install --python .release-venv/bin/python dist/*.whl
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE/.release-venv/bin/python" - <<'PY'
-          from importlib.metadata import entry_points, version
+          from importlib.metadata import entry_points, metadata, version
           from importlib.util import find_spec
           from pytest_tlaplus import Contract
           import pytest_tlaplus.plugin
@@ -51,6 +51,7 @@ jobs:
           assert Contract is not None
           assert find_spec("pytest_tla") is None
           assert version("pytest-tlaplus")
+          assert not metadata("pytest-tlaplus").get_all("Provides-Extra")
           assert any(ep.name == "pytest_tlaplus" and ep.value == "pytest_tlaplus.plugin"
                      for ep in entry_points(group="pytest11"))
           PY

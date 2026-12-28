@@ -1,8 +1,8 @@
 # Running regression checks on a change
 
-Start with the [quickstart](quickstart.md). Install `.[examples,generation]`
-for the full suite. Keep application data out of snapshots. Reports contain
-the actual projected values and may become CI artifacts.
+Start with the [quickstart](quickstart.md). Install the `examples` and
+`generation` dependency groups for the full suite. Keep application data out of
+snapshots. Reports contain the actual projected values and may become CI artifacts.
 
 ## Regression workflow
 

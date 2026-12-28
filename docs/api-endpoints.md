@@ -19,7 +19,8 @@ of the TLA+ tools 1.7.4 jar. HTTPX runs the FastAPI app in process, so you
 don't need a server.
 
 ```sh
-python -m pip install -e '.[examples,generation]'
+python -m pip install --upgrade pip  # --group needs pip 25.1 or later
+python -m pip install -e . --group examples --group generation
 python -m pytest -q examples/test_fastapi.py examples/test_fastapi_recovery.py
 ```
 

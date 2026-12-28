@@ -13,7 +13,7 @@ runs on three sizes of the same model.
 ## Run them
 
 ```sh
-uv venv -p 3.13 .venv && uv pip install -p .venv -e '.[benchmark]'
+uv venv -p 3.13 .venv && uv pip install -p .venv -e . --group benchmark
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar  # TLA+ tools 1.7.4
 .venv/bin/python -m pytest benchmarks -k "large and not xlarge"
 ```

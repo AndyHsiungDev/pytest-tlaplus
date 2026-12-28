@@ -15,6 +15,9 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
   [Correct the model or move the invariant](existing-project.md#when-the-model-breaks-its-own-rule).
 - The `--check` option of the scaffolding skill can report tests as stale once, because
   many models no longer need an adapter. Run the script again.
+- The `examples`, `generation`, `comparison` and `benchmark` extras are gone. They held
+  tools for working on this project, and a plain install never included them. If your
+  requirement names one, remove it and list the packages that you use, such as `hypothesis`.
 
 **New**
 

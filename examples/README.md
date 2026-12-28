@@ -5,7 +5,8 @@ Python 3.11+, Java on PATH and the [TLC 1.7.4 jar](https://github.com/tlaplus/tl
 
 ```sh
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-python -m pip install -e '.[examples,generation]'
+python -m pip install --upgrade pip  # --group needs pip 25.1 or later
+python -m pip install -e . --group examples --group generation
 python -m pytest -q examples/test_approval.py examples/test_fastapi.py examples/test_django.py
 ```
 

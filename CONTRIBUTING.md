@@ -18,7 +18,8 @@ and run these commands from the repository root on macOS or Linux.
 python3 -m venv .venv
 source .venv/bin/activate
 export TLA2TOOLS_JAR=/absolute/path/to/tla2tools.jar
-python -m pip install -e '.[examples,generation]'
+python -m pip install --upgrade pip  # --group needs pip 25.1 or later
+python -m pip install -e . --group examples --group generation
 python -m pytest -q examples/test_approval.py
 python -m pytest -q -W error
 ```
