@@ -63,7 +63,7 @@ python -m pytest verification/formal/tests      # does the code follow the model
 | `test_allowed_path`, stored state differs | The driver reads or calls the wrong thing, one call takes several steps, or a bug | Check the driver, then `Paused` in the reference, then the code |
 | `test_forbidden_action`, an exception | The application refused the call | Add the exception to `REFUSES_WITH` if it means that |
 | `test_forbidden_action`, stored state differs | The code does what the model forbids | Usually a bug. Reproduce it without the driver |
-| `no matching TLA+ path` | The model changed after the tests were generated | Run the script again |
+| `does not allow observation` | The model changed after the tests were generated | Run the script again |
 
 A forbidden case compares what is stored. Code that ignores a forbidden call and does not refuse it passes, so
 assert the refusal in a test of your own if callers rely on it.

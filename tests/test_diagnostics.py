@@ -37,7 +37,7 @@ def test_failed_check_in_report(pytester):
             tla.observe(open=True, locked=True)
     """)
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*TraceMismatch: Door: no matching TLA+ path at observation 3*"])
+    result.stdout.fnmatch_lines(["Door does not allow observation 3, after Lock"])
     node = "test_trace.py::test_door"
     failure, = report["failures"][node]
     assert (failure["kind"], failure["observation"]) == ("TraceMismatch", 3)
@@ -223,4 +223,4 @@ def test_step(tla, tla_fault):
     result.assert_outcomes(failed=1, deselected=1)
     output = result.stdout.str()
     assert "expected rejection at observation 2, got 3" in output
-    assert "Legal alternatives" in output and "visits   1 -> 3" in output
+    assert "3  observed  3       <- not allowed" in output and "Enter     2       <- allowed" in output

@@ -112,14 +112,12 @@ The JSON assertion still passes. Pytest then reports the first observation
 that no model path can explain, and the step that the model allows instead.
 
 ```text
-TraceMismatch: Approval: no matching TLA+ path at observation 2
-  Reason   transition
-  Previous {'status': 'pending', 'decided': False}
-  Rejected {'status': 'approved', 'decided': False}
-  status   'pending' -> 'approved'
-  Predecessors 1, candidates 0
-  Legal alternatives
-    Approve  {'status': 'approved', 'decided': True}
+Approval does not allow post() at observation 2, after the initial state
+
+     step     status    decided
+  1  start    pending   False
+  2  post()   approved  False    <- not allowed
+     Approve  approved  True     <- the only step allowed
 ```
 
 Restore `actor=actor` and rerun the test. A passing trace establishes that

@@ -139,18 +139,21 @@ rejected too. The model may still allow the step, so the rejection names the con
 For the [lock model](existing-project.md#observe-a-model-value), a third use gives
 
 ```text
-TraceMismatch: Lock: no matching TLA+ path at observation 6
-  Reason   transition
-  Previous {'owner': 'Nobody', 'uses': 2}
-  Rejected {'owner': 'w1', 'uses': 3}
-  owner    'Nobody' -> 'w1'
-  uses     2 -> 3
-  Predecessors 1, candidates 0
-  Bounds   FewUses. TLC does not explore beyond them
-  No legal alternatives
+Lock does not allow observation 6, after Take > Give > Take > Give
+
+     step      owner   uses
+  1  start     Nobody  0
+  2  Take      w1      1
+  3  Give      Nobody  1
+  4  Take      w2      2
+  5  Give      Nobody  2
+  6  observed  w1      3     <- not allowed
+
+  The model allows no step here
+  Bounds: FewUses. TLC does not explore beyond them
 ```
 
-Shorten the trace or raise the bound. The line appears whenever a constrained model has no
+Shorten the trace or raise the bound. The last line appears whenever a constrained model has no
 matching step, so it does not prove that the bound is the reason.
 
 ## Labeling an action
@@ -213,12 +216,39 @@ timestamp is available to tell us why the intermediate state is missing.
 | `ValueError` | Invalid or incomplete evidence or configuration | Missing fields, unsupported values, fewer than two samples, the named section of the `.cfg` |
 | `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output |
 
-Inspect `TraceMismatch.observation` and `TraceMismatch.details` for the
-one-based location, changed fields, label, predecessor count and legal
-alternatives. A rejection can occur at initialization, on a transition,
-on an action label or on a required invariant. Different candidates may
-fail different predicates. Only a rule that excludes every candidate is
-reported as universally failed. The terminal shows up to five alternatives.
+A rejection starts with the step that the model does not allow and the path before it.
+The table below it shows
+
+- the last eight observations before the rejected one. Each has the name of the model action
+  that explains it, such as `Pay`. If several fit, it reads `Pay or Refund` or `Pay or 3 others`
+- the rejected observation. It has the name of the watched method that returned just before
+  it, such as `settle()`, or its [label](#labeling-an-action). Otherwise it reads `observed`
+- up to five steps that the model allows instead. The ones that differ in the fewest fields
+  come first
+
+A table wider than 80 characters turns on its side, with a line for each field. There
+`<- not allowed` marks each field whose value no allowed step gives.
+
+```text
+Checkout does not allow ship() at observation 6, after AddItem > AddItem > Reserve > Capture
+
+  observation      4         5         6           allowed
+  step             Reserve   Capture   ship()      Ship
+  cart_status      reserved  reserved  complete    complete
+  items_in_cart    2         2         2           2
+  stock_reserved   2         2         2           0           <- not allowed
+  stock_available  3         3         3           3
+  payment_status   none      captured  captured    captured
+  amount_captured  0         20        20          20
+  shipment_status  none      none      dispatched  dispatched
+```
+
+If an action leads to the rejected state but breaks a required invariant, or is not one that
+the label stands for, a line below the table says so.
+
+`TraceMismatch.observation` and `TraceMismatch.details` hold the same facts for code, with
+every alternative, the changed fields, the predecessor count and all actions that may
+explain each earlier step.
 
 An assertion or exception in the test body keeps its original traceback.
 The additional TLA+ section checks the recorded prefix, even on a failed

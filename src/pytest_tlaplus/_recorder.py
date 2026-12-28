@@ -16,6 +16,7 @@ class Recording:
     rows: list[dict[str, Scalar]]
     writers: list[str]
     labels: list[str | None] = field(default_factory=list)
+    calls: list[str | None] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         # Predicates receive the trace during verification. Keep the export independent.
@@ -27,8 +28,17 @@ class Recording:
 class _Execution:
     rows: list[dict[str, Scalar]] = field(default_factory=list)
     labels: list[str | None] = field(default_factory=list)
+    calls: list[str | None] = field(default_factory=list)
     writers: set[str] = field(default_factory=set)
     patch: pytest.MonkeyPatch = field(default_factory=pytest.MonkeyPatch)
+
+    def recording(self) -> Recording:
+        return Recording(self.rows, sorted(self.writers), self.labels, self.calls)
+
+    def add(self, fields: Mapping[str, Scalar], *, label: str | None = None, call: str | None = None) -> None:
+        self.rows.append(fields)
+        self.labels.append(label)
+        self.calls.append(call)
 
 
 class Recorder:
@@ -55,18 +65,17 @@ class Recorder:
         except BaseException as exc:
             self.close()
             if on_error:
-                on_error(Recording(current.rows, sorted(current.writers), current.labels), exc)
+                on_error(current.recording(), exc)
             raise
         else:
             self.close()
-            on_success(Recording(current.rows, sorted(current.writers), current.labels))
+            on_success(current.recording())
 
     def writer(self, path: str) -> None:
         self._current.writers.add(path)
 
     def observe(self, label: str | None = None, /, **fields: Scalar) -> None:
-        self._current.rows.append(fields)
-        self._current.labels.append(label)
+        self._current.add(fields, label=label)
 
     @contextmanager
     def transaction(self, snapshot: Callable[[], Mapping[str, Scalar]]) -> Iterator[None]:
@@ -83,10 +92,10 @@ class Recorder:
         original = getattr(target, method)
         current = self._current
 
-        def capture():
+        def capture(call=None):
             # A caller can retain a wrapped method after the watch is restored.
             if self._current is current:
-                self.observe(**snapshot())
+                current.add(dict(**snapshot()), call=call)
 
         if not current.rows:
             capture()
@@ -95,7 +104,7 @@ class Recorder:
             @wraps(original)
             async def observed_async(*args, **kwargs):
                 result = await original(*args, **kwargs)
-                capture()
+                capture(method)
                 return result
 
             current.patch.setattr(target, method, observed_async)
@@ -104,7 +113,7 @@ class Recorder:
         @wraps(original)
         def observed(*args, **kwargs):
             result = original(*args, **kwargs)
-            capture()
+            capture(method)
             return result
 
         current.patch.setattr(target, method, observed)

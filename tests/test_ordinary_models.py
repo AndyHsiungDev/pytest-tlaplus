@@ -75,7 +75,7 @@ def test_take(tla, uses):
     assert "1 passed" in run(tmp_path, "--tla-model-check")
     output = run(tmp_path, "-p", "no:cacheprovider", ok=False)
     assert "1 failed, 1 passed" in output
-    assert "TraceMismatch: Lock: no matching TLA+ path at observation 2" in output
+    assert "Lock does not allow observation 2, after the initial state" in output
 
 
 def test_symmetric_values_stay_apart(lock):
@@ -190,7 +190,7 @@ def test_a_step_beyond_a_constraint_names_the_bound(lock):
     with pytest.raises(TraceMismatch, match="observation 6") as caught:
         contract.check(taken + rows((True, 3)))
     assert caught.value.details["bounds"] == ["Small", "Growing"]
-    assert "Bounds   Small, Growing. TLC does not explore beyond them" in str(caught.value)
+    assert "Bounds: Small, Growing. TLC does not explore beyond them" in str(caught.value)
 
 
 def test_only_a_missing_step_can_be_beyond_a_bound(lock):

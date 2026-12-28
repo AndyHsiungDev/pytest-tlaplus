@@ -102,14 +102,12 @@ but observation 2 has `status="approved"` and `decided=False`. Expect this
 failure.
 
 ```text
-TraceMismatch: Approval: no matching TLA+ path at observation 2
-  Reason   transition
-  Previous {'status': 'pending', 'decided': False}
-  Rejected {'status': 'approved', 'decided': False}
-  status   'pending' -> 'approved'
-  Predecessors 1, candidates 0
-  Legal alternatives
-    Approve  {'status': 'approved', 'decided': True}
+Approval does not allow approve() at observation 2, after the initial state
+
+     step       status    decided
+  1  start      pending   False
+  2  approve()  approved  False    <- not allowed
+     Approve    approved  True     <- the only step allowed
 ```
 
 The last line shows the step that the model allows. It approves the request

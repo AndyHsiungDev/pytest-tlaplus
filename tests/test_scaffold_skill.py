@@ -181,7 +181,7 @@ def test_documented_suite_catches_a_change_in_the_code(bound, old, new, case):
 def test_tlc_rejects_a_suite_that_is_older_than_its_model(bound):
     edit(bound / "specs/Refund.tla", 'status\' = "done"', 'status\' = "finished"')
     edit(bound / "specs/Refund.tla", 'DoneMeansSent == status = "done"', 'DoneMeansSent == status = "finished"')
-    assert "no matching TLA+ path at observation 4" in run(bound, OUT, ok=False)
+    assert "Refund does not allow observation 4, after" in run(bound, OUT, ok=False)
     before = snapshot(bound)
     assert "stale" in scaffold(bound, "specs/Refund.tla", "--check", ok=False)
     assert snapshot(bound) == before

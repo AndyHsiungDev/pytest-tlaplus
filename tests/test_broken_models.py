@@ -71,7 +71,7 @@ def test_the_path_is_reported_once(broken, workers):
 def test_a_rejected_trace_keeps_its_own_message(broken):
     write_test(broken, PAY + "\n    tla.observe(**SHIPPED)")
     output = run(broken, "-m", "tla", ok=False)
-    assert "TraceMismatch: Order: no matching TLA+ path at observation 3" in output
+    assert "Order does not allow observation 3, after Pay" in output
     assert "PropertyViolation" not in output and output.count(PATH) == 1
 
 
@@ -124,7 +124,7 @@ def test_the_model_may_break_a_predicate_of_the_trace_table(project):
     assert "TLA+ models" not in run(project, "-m", "tla")
     write_test(project, PAY + "\n    tla.observe(**SHIPPED)")
     output = run(project, "-m", "tla", ok=False)
-    assert "TraceMismatch" in output and "NeverShip" in output and "TLA+ models" not in output
+    assert "Order does not allow observation 3" in output and "breaks NeverShip" in output and "TLA+ models" not in output
 
 
 def test_a_direct_check_and_an_inventory_carry_the_path(broken):

@@ -23,4 +23,4 @@ def test_only_the_checked_walk_notices_an_order_approved_too_early(tmp_path):
     assert "1 passed" in run(suite, "test_plain.py", "--walks=1")
     # Seed 0 adds a line, submits and approves once. The medium profile requires two approvals.
     output = run(suite, "test_checked.py", "--walks=1", ok=False)
-    assert "no matching TLA+ path at observation 4" in output
+    assert "Procurement does not allow approve() at observation 4, after" in output

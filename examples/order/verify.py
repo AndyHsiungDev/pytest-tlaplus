@@ -56,7 +56,7 @@ def verify(root):
             ]
         for fault in ("implementation", "observer"):
             output = run(*pytest, "-m", "tla", status=1, ORDER_FAULT=fault)
-            assert output.count("TraceMismatch: Order: no matching TLA+ path at observation 2") >= count - 1
+            assert output.count("Order does not allow pay() at observation 2") >= count - 1
             assert f"{count - 1} failed" in output
             print(f"{fault} challenge rejected at observation 2 for {count - 1} writer(s)")
         return records
@@ -73,7 +73,7 @@ def verify(root):
     assert all(p.read_bytes() == data for p, data in original.items())
     shutil.copy(HERE / "integration/repay.py", root / "tests/repay.py")
     output = run(*pytest, "tests/repay.py", status=1)
-    assert "TraceMismatch: Order: no matching TLA+ path at observation 4" in output
+    assert "Order does not allow pay() at observation 4, after Pay > Ship" in output
     print("Known disagreement reproduced at observation 4 when paying after shipment.")
     print("Both writers witnessed. Only committed fields on these schedules were checked.")
 

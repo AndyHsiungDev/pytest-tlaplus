@@ -112,7 +112,7 @@ def test_profile_controls_initial_state_and_operator_names(project):
     module.write_text(module.read_text().replace("Init ==", "Start ==").replace("Next ==", "Step =="))
     assert "2 passed" in run(project)
     cfg.write_text(cfg.read_text().replace('"new"', '"open"'))
-    assert "TraceMismatch" in (output := run(project, ok=False)) and "observation 1" in output
+    assert "Order does not allow observation 1 as an initial state" in run(project, ok=False)
     test = project / "tests/test_trace.py"
     test.write_text(test.read_text().replace('"new"', '"open"'))
     assert "2 passed" in run(project)

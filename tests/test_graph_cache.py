@@ -122,7 +122,7 @@ def test_6_restored(tla):
     result.assert_outcomes(passed=3, failed=3)
     failed = failures(result)
     assert failed.keys() == {"test_3_tightened", "test_4_broken", "test_5_still_broken"}
-    assert "TraceMismatch: Gate: no matching TLA+ path at observation 3" in failed["test_3_tightened"]
+    assert "Gate does not allow observation 3, after Enter" in failed["test_3_tightened"]
     for name in ("test_4_broken", "test_5_still_broken"):
         assert "ToolError: Gate.tla\n***Parse Error***" in failed[name]
     # The unchanged and restored models reuse the first graph. A broken model is parsed
