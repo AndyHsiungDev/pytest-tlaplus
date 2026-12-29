@@ -7,6 +7,7 @@ import pytest
 from . import _diagnostics
 from ._evidence import model_profile
 from ._recorder import Recording
+from ._rejection import hidden_text
 from ._session import Outcome, policy
 from ._tools import MissingTool
 from .contract import Contract, ObligationError, PropertyViolation, ToolError, TraceMismatch
@@ -94,6 +95,8 @@ class Verification:
             self._coverage(result, profile, str(exc))
             if self.generated and not isinstance(exc, (PropertyViolation, ToolError)):
                 self.rejections[id(exc)] = exc, record
+                if result is not None and result.rejection and (hidden := hidden_text(record)):
+                    exc.add_note(hidden)
                 raise
             text = _diagnostics.render(record)
             if self.generated:

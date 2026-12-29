@@ -56,7 +56,10 @@ original node IDs, including when xdist adds group suffixes.
   `path_count` is an integer unless it exceeds Python’s decimal conversion
   limit. In that case it is an exact hexadecimal string starting with `0x`.
 - `--tla-explain` shows possible and required actions, hidden values and
-  an example witness. A hidden choice is a model inference. Reports can
+  an example witness. For a rejected trace it shows the
+  [hidden values around the rejected step](runtime.md#reading-a-rejection). In the report they are
+  in `hidden_values`, for the observations before it, and in `hidden` of each alternative.
+  A hidden choice is a model inference. Reports can
   contain application data even on failures. Restrict access to artifacts.
 - `action_coverage` groups profiles by revision, fields, rules and action map.
   Only passing controls give credit. An observed action occurs on every

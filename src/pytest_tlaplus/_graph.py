@@ -59,8 +59,9 @@ class Node(NamedTuple):
 Steps = tuple[tuple[str | None, Node], ...]
 
 
-# Tests in a session share graphs, so a graph is read-only once built.
-@dataclass(frozen=True)
+# Tests in a session share graphs, so a graph is read-only once built. A traceback prints the
+# arguments of each frame, and the states of a graph hold hidden values.
+@dataclass(frozen=True, repr=False)
 class Graph:
     nodes: Mapping[str, Node]
     initial: frozenset[str]

@@ -7,9 +7,9 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ._graph import permitted
-from ._matching import Match, avoiding
-from ._rejection import rejection_text
+from ._graph import Graph, permitted
+from ._matching import Edge, Match, avoiding, live
+from ._rejection import hidden_text, rejection_text
 from ._tools import ToolError
 
 if TYPE_CHECKING:
@@ -21,18 +21,42 @@ def _hidden_names(result: Match) -> list[str]:
     return sorted(set(node.names) - set(node.fields))
 
 
-def _hidden_choices(result: Match, names: list[str]) -> dict:
-    hidden, unanimous = [], []
-    for layer in result.paths.layers:
-        states = [result.graph.nodes[state].values for state in layer]
-        choices = {}
-        for name in names:
-            # Opaque TLC terms are unhashable and Python equates False and 0.
-            distinct = {json.dumps(values[name], sort_keys=True) for values in states}
-            choices[name] = [json.loads(key) for key in sorted(distinct)]
-        hidden.append(choices)
-        unanimous.append({k: vs[0] for k, vs in choices.items() if len(vs) == 1})
-    return dict(hidden_values=hidden, unanimous=unanimous)
+def _key(value) -> str:
+    # Opaque TLC terms are unhashable and Python equates False and 0.
+    return json.dumps(value, sort_keys=True)
+
+
+def _choices(states: list[dict], names: list[str]) -> dict[str, list]:
+    """The distinct values of each variable, with integers in numeric order."""
+    choices = {}
+    for name in names:
+        distinct = {_key(state[name]): state[name] for state in states}
+        choices[name] = [distinct[key] for key in sorted(
+            distinct, key=lambda key: (0, distinct[key], "") if type(distinct[key]) is int else (1, 0, key))]
+    return choices
+
+
+def _hidden_choices(graph: Graph, layers: list[frozenset[str]], names: list[str]) -> dict:
+    hidden = [_choices([graph.nodes[state].values for state in layer], names) for layer in layers]
+    return dict(hidden_values=hidden,
+                unanimous=[{k: vs[0] for k, vs in choices.items() if len(vs) == 1} for choices in hidden])
+
+
+def _hidden_step(graph: Graph, edges: list[Edge], names: list[str]) -> dict:
+    before = [graph.nodes[source].values for source, _, _ in edges if source is not None]
+    after = [graph.nodes[target].values for _, _, target in edges]
+    return dict(before=_choices(before, names), after=_choices(after, names), changed=[
+        name for name in names if any(_key(a[name]) != _key(b[name]) for a, b in zip(before, after))])
+
+
+def _hidden_rejection(result: Match, names: list[str]) -> dict:
+    graph = result.graph
+    hidden = _hidden_choices(graph, live(result.layers, result.edges)[0], names)
+    hidden["alternatives"] = [dict(item, hidden=_hidden_step(graph, edges, names))
+                              for item, edges in zip(result.rejection["alternatives"], result.alternatives)]
+    if result.refused:
+        hidden["rejected_hidden"] = _hidden_step(graph, result.refused, names)
+    return hidden
 
 
 def _example(result: Match, states: tuple[str, ...], actions: tuple[str, ...] | None = None) -> dict:
@@ -89,16 +113,18 @@ def describe(
         return record
     if result.violates:
         record["violates"] = result.violates
+    names = _hidden_names(result)
     if result.rejection:
-        record.update(result.rejection)
+        record.update(result.rejection, hidden_names=names)
+        if explain:
+            record.update(_hidden_rejection(result, names))
         return record
 
-    names = _hidden_names(result)
     possible = [sorted({name for _, name, _ in gap}) for gap in result.paths.edges]
     record.update(path_count=_path_count(result.paths.count), hidden_names=names, possible_actions=possible,
                   necessary_actions=[names[0] if len(names) == 1 else None for names in possible])
     if explain:
-        record.update(_hidden_choices(result, names))
+        record.update(_hidden_choices(result.graph, result.paths.layers, names))
         record["witness"] = _example(result, *result.paths.witness)
         if result.counterexample:
             record["counterexample"] = _example(result, result.counterexample)
@@ -125,6 +151,8 @@ def render(record: dict) -> str:
         lines = [f"KNOWN VIOLATION {record['scenario']} ({record['violates']})"]
     else:
         lines = ["Matching TLA+ trace"]
+    if "rejected" in record:
+        lines += filter(None, [hidden_text(record)])
     if "witness" in record:
         lines.append(f"  Compatible paths: {record['path_count']}")
         for i, row in enumerate(record["rows"]):
@@ -198,13 +226,8 @@ def render_summary(summary: dict) -> str:
     prefix = summary["model"] + "  "
     if summary["status"] == "unresolved":
         return prefix + "Action coverage unresolved: " + summary["reason"]
-    line = f"{prefix}{len(summary['observed'])} of {summary['total']} actions exercised."
-    if summary["missing"]:
-        line += " Never: " + ", ".join(summary["missing"])
-    if summary["possible"]:
-        line += " Possible only: " + ", ".join(summary["possible"])
-    if summary["hidden_names"]:
-        line += " Hidden: " + ", ".join(summary["hidden_names"])
-    if summary["partial"]:
-        line += " (partial)"
-    return line
+    parts = [f"{len(summary['observed'])} of {summary['total']} actions exercised"]
+    for label, key in (("Never", "missing"), ("Possible only", "possible"), ("Hidden", "hidden_names")):
+        if summary[key]:
+            parts.append(f"{label}: {', '.join(summary[key])}")
+    return prefix + ". ".join(parts) + (" (partial)" if summary["partial"] else "")

@@ -16,7 +16,7 @@ def test_door_summary_on_partial_run():
     summary, = summarize([dict(facts, profile=DOOR, credit=True)], partial=True)
     assert summary["hidden_names"] == ["hidden"] and summary["partial"]
     assert summary["observed"] == ["Open"] and summary["missing"] == ["Close", "Lock"]
-    assert "Door  1 of 3 actions exercised. Never: Close, Lock" in render_summary(summary)
+    assert render_summary(summary) == "Door  1 of 3 actions exercised. Never: Close, Lock. Hidden: hidden (partial)"
 
 
 def test_parallel_actions_are_only_possible():
