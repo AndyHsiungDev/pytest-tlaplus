@@ -216,7 +216,7 @@ timestamp is available to tell us why the intermediate state is missing.
 | `TraceMismatch` | No path fits the samples and required predicates | First unmatched sample, projection, model and code |
 | `PropertyViolation` | The model breaks an invariant of its own `.cfg` | The [path](existing-project.md#when-the-model-breaks-its-own-rule) under "TLA+ models", then the model or the invariant |
 | `ValueError` | Invalid or incomplete evidence or configuration | Missing fields, unsupported values, fewer than two samples, the named section of the `.cfg` |
-| `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output |
+| `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output. If the message starts with an observation, [its value](#observations-that-cannot-be-compared) |
 
 A rejection starts with the step that the model does not allow and the path before it.
 The next line is the place in the test that made the call or recorded the observation. If a
@@ -297,6 +297,26 @@ line and column. Run pytest with `--tla-explain` to see the output, or read
 `ToolError.transcript` after a direct `Contract.check`. Standalone checks
 always print it.
 
+### Observations that cannot be compared
+
+Some observations cannot be compared with the model at all, so there is no verdict. The
+error then names the observation, the field and the line of the test. SQLite, for example,
+stores a boolean as `0` or `1`. Without `bool()`, the test of the
+[order fixture](existing-project.md#observe-the-existing-order-fixture) fails with
+
+```text
+ToolError: Observation 1, field paid: got the integer 0, but the model has a boolean here. Convert it with bool()
+  Recorded at tests/test_trace.py:16
+```
+
+| Message | What to do |
+| --- | --- |
+| `got the integer 0, but the model has a boolean here` | Convert the value in the snapshot. The message names `bool()` or `int()` if that is safe |
+| `the model has an integer or a string here, which TLA+ cannot compare` | The observation may be right. Put a field that has different values in the two cases, such as a status, before this one in `fields` |
+| `missing field paid and unknown field is_paid` | Give every observation exactly the fields of the contract |
+| `unsupported character 'é' in 'José'` | Record a name in printable ASCII that the model uses, such as `customer1` |
+| `unsupported type Decimal` or `unsupported value None` | Record a string, an integer or a boolean, such as `"none"` or the `.value` of an enum |
+
 ## Limitations
 
 A passing trace establishes that one model path
@@ -328,7 +348,8 @@ the trace unresolved.
   coverage compare fields in contract order. An `IntEnum` matches its integer
   value. Booleans remain distinct from integers, even for `False` and `0`.
   A contract check stops at the first field that differs. It raises `ToolError`
-  if the sample and the model have incompatible types for that field. A
+  if the sample and the model have [incompatible types](#observations-that-cannot-be-compared)
+  for that field. A
   [model value](existing-project.md#observe-a-model-value) matches the string of its name.
   A field that holds one in some state can have any type, so a wrong type there is a
   mismatch. Prefer stable aliases over database IDs.

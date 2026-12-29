@@ -84,7 +84,7 @@ def test_typed_matching():
 
     nodes, edges = {"s": state(0)}, {"s": (("Idle", "s"),)}
     assert check(nodes, edges, 0, Count.ZERO).paths.count == 1
-    with pytest.raises(ToolError, match="equality of integer"):
+    with pytest.raises(ToolError, match="got the boolean False, but the model has an integer"):
         check(nodes, edges, 0, False)
 
 
@@ -146,9 +146,9 @@ Next == Finish \/ Fail
     start = dict(status="run", result="none")
     job = Contract(module, ("status", "result"))
     job.check([start, dict(status="done", result=7)])
-    with pytest.raises(ToolError, match="equality of integer and string for result"):
+    with pytest.raises(ToolError, match="field result: got the string 'error', but the model has an integer"):
         job.check([start, dict(status="done", result="error")])
     with pytest.raises(TraceMismatch, match="observation 2"):
         job.check([start, dict(status="lost", result=7)])
-    with pytest.raises(ToolError, match="for result"):
+    with pytest.raises(ToolError, match="field result: the model has an integer or a string"):
         Contract(module, ("result", "status")).check([start, dict(status="done", result=7)])

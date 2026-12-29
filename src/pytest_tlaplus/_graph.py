@@ -247,7 +247,10 @@ def _node_reader(
     def projected(field: str, text: str) -> str:
         value = _value(text)
         if not isinstance(value, dict):
-            result = literal(value)
+            try:
+                result = literal(value)
+            except ValueError as exc:
+                raise ValueError(f"field {field}: {exc}") from None
         elif _MODEL_VALUE.fullmatch(text):
             result = ModelValue(literal(text))
         else:

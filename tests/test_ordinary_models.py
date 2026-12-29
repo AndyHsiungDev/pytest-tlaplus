@@ -173,7 +173,7 @@ def test_a_field_can_change_between_a_model_value_and_another_type(lock):
     for wrong in ([free, free], [free, used, dict(last=2)], [used, free]):
         with pytest.raises(TraceMismatch):
             contract.check(wrong)
-    with pytest.raises(ToolError, match="equality of integer and string for uses"):
+    with pytest.raises(ToolError, match="field uses: got the string 'Nobody', but the model has an integer"):
         lock("uses").check([dict(uses=0), dict(uses="Nobody")])
 
 

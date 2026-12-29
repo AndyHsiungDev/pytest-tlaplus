@@ -91,7 +91,7 @@ class Verification:
                 if profile is not None:
                     profile["dependencies"] = dict(result.graph.dependencies)
             record = self._describe(result, recording, profile, exc)
-            self._coverage(result, profile, record["message"])
+            self._coverage(result, profile, str(exc))
             if self.generated and not isinstance(exc, (PropertyViolation, ToolError)):
                 self.rejections[id(exc)] = exc, record
                 raise
@@ -178,7 +178,7 @@ class Verification:
                 profile["dependencies"] = dict(result.graph.dependencies)
         except (ValueError, ToolError) as exc:
             record = self._describe(None, recording, profile, exc)
-            self._coverage(None, profile, record["message"])
+            self._coverage(None, profile, str(exc))
             return dict(record, verdict="unavailable"), _diagnostics.render(record)
         self._coverage(result, profile)
         if details := result.rejection:

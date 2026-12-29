@@ -92,7 +92,7 @@ def test_fault_surviving_tlc_fails_the_test(suite):
 
 @pytest.mark.parametrize(("mutation", "message"), [
     ('item["decided"] = True', "*expected rejection at observation 2, got 1*"),
-    ('item.pop("decided")', "*ValueError*exactly these fields*"),
+    ('item.pop("decided")', "*ValueError: Observation 1: missing field decided*"),
     ('raise AssertionError("application crash")', "*AssertionError: application crash*"),
 ])
 def test_early_mismatch_bad_input_or_crash_cannot_kill_the_fault(suite, mutation, message):

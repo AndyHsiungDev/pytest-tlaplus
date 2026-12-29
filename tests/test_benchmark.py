@@ -20,7 +20,7 @@ def test_write_counts_have_the_same_meaning_across_checks(kind):
     rows = [dict(STATES[s], writes=kind(i)) for i, s in enumerate("SC")]
     if kind is bool:
         # TLC refuses to compare an integer with a boolean.
-        with pytest.raises(ToolError, match="equality of integer"):
+        with pytest.raises(ToolError, match="field writes: got the boolean False, but the model has an integer"):
             DELIVERY.check(rows)
         with pytest.raises(TraceMismatch, match="observation 1"):
             inventory.checkpoints(rows)
