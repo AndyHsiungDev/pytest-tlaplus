@@ -78,7 +78,8 @@ def describe(
 
         kind = next((cls.__name__ for cls in (ToolError, TraceMismatch, ObligationError, ValueError)
                      if isinstance(error, cls)), type(error).__name__)
-        record.update(kind=kind, message=str(error), observation=getattr(error, "observation", None))
+        record.update(kind=kind, message="\n".join([str(error), *getattr(error, "__notes__", ())]),
+                      observation=getattr(error, "observation", None))
         if kind == "PropertyViolation":
             # The session reports the path once for all tests of the model.
             record["message"] = record["message"].partition("\n")[0]

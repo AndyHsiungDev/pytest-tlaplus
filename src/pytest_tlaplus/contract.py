@@ -10,7 +10,7 @@ from ._labels import ActionMap, Labels
 from ._matching import Match, avoiding, match, violation_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
 from ._recorder import Origin
-from ._rejection import explain
+from ._rejection import explain, origin_text
 from ._tlc import PropertyViolation as PropertyViolation
 from ._tools import ToolError as ToolError
 
@@ -228,11 +228,17 @@ class Contract:
         origins: Sequence[Origin] | None = None,
     ) -> Match:
         projection = self._projection()
-        keys = projection.trace(observations)
-        allowed = _labels.resolve(self.actions, labels, len(observations))
-        graph = self._graph(monitor)
         required = frozenset(name for name in self.invariants if name != monitor)
-        result = match(graph, projection.fields, observations, keys, required, allowed)
+        try:
+            keys = projection.trace(observations)
+            allowed = _labels.resolve(self.actions, labels, len(observations))
+            graph = self._graph(monitor)
+            result = match(graph, projection.fields, observations, keys, required, allowed)
+        except (ValueError, ToolError) as exc:
+            number = getattr(exc, "observation", None)
+            if origins and number and (text := origin_text(origins[number - 1])):
+                exc.add_note(text)
+            raise
         result.violates = monitor
         result.violation = self._violation(graph)
         if result.rejection:

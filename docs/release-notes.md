@@ -40,6 +40,10 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
   VIEW tuple". The same models work in 0.2.1.
 - `--tla-model-check` reports a violation just outside a `CONSTRAINT`. Before, it ended in a
   `ToolError`.
+- The error for an observation that [cannot be compared](runtime.md#observations-that-cannot-be-compared)
+  with the model names the observation, the field, the problem and the line of the test.
+  Before, `"José"` gave "Unsupported TLA+ scalar: str", and the `0` that SQLite returns for
+  `False` gave "Cannot check equality of boolean and integer".
 
 ## 0.3.0
 

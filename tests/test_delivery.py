@@ -41,5 +41,5 @@ def test_delivery_history(history):
 
 def test_missing_middle_field_is_incomplete_evidence():
     partial = {"callbackDone": True, "retryDone": False}
-    with pytest.raises(ValueError, match="Observation 2 requires"):
+    with pytest.raises(ValueError, match="Observation 2: missing field writes"):
         DELIVERY.check([STATES["S"], partial, STATES["B"]])

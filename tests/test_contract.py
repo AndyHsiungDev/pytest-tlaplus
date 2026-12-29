@@ -26,7 +26,7 @@ def test_impossible_histories_are_mismatches(rows):
 
 @pytest.mark.parametrize("rows", [[], [PENDING], [PENDING, {"status": "approved"}]])
 def test_missing_evidence_is_a_contract_error(rows):
-    with pytest.raises(ValueError, match="observations|fields"):
+    with pytest.raises(ValueError, match="observations|missing field"):
         Contract(APPROVAL, fields=("status", "decided")).check(rows)
 
 

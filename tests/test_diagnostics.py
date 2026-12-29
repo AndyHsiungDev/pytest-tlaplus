@@ -123,7 +123,9 @@ def test_rare(tla):
         "test_bad": "ValueError", "test_jar": "ToolError", "test_rare": "ObligationError",
     }
     assert "Unsupported" in str(failures["test_bad"]["rows"][1]["visits"])
-    assert all(f["observation"] is None for f in failures.values())
+    assert {key: value["observation"] for key, value in failures.items()} == {
+        "test_bad": 2, "test_jar": None, "test_rare": None,
+    }
     assert not report["evidence"]
 
 

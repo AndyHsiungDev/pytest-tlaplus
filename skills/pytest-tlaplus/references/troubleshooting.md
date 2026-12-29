@@ -6,4 +6,4 @@ A standalone counterexample and a `PropertyViolation` in a trace check concern t
 
 If TLC cannot find an imported module, copy the module beside the model. Add-ons such as the TLA+ Community Modules are not part of the JAR.
 
-If trace checks time out although doctor reports `trace ready`, check first whether the reachable state space is finite. Bound the model as described in [model compatibility](model.md) before you raise `timeout`. For another tool error, rerun with `--tla-explain` to see the TLC output. It can contain complete model states, so keep it out of shared logs.
+If trace checks time out although doctor reports `trace ready`, check first whether the reachable state space is finite. Bound the model as described in [model compatibility](model.md) before you raise `timeout`. An error that starts with an observation and a field, such as `Observation 2, field paid`, concerns the snapshot. Correct the value there and leave the model alone, unless the message says that the model has two types. For another tool error, rerun with `--tla-explain` to see the TLC output. It can contain complete model states, so keep it out of shared logs.

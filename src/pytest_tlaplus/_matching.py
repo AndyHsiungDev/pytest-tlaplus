@@ -8,9 +8,11 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import count
 from typing import TYPE_CHECKING, NamedTuple
 
-from ._projection import Trace
+from ._projection import Trace, unusable
+from ._rejection import type_conflict
 from ._tools import ToolError
 
 if TYPE_CHECKING:
@@ -54,21 +56,26 @@ def _kind(literal: str) -> str:
     return "boolean" if literal in ("TRUE", "FALSE") else "integer"
 
 
-def _agrees(graph: Graph, fields: tuple[str, ...], state: Key, observed: Key) -> bool:
+def _incomparable(
+    graph: Graph, fields: tuple[str, ...], states: list[Key], observed: Key
+) -> tuple[int, set[str]] | None:
     """
-    Compares fields in contract order and stops at the first difference, as TLC does for
-    a conjunction. A later field may then hold another type. A model value differs from
+    Finds the position of a field in which the observation and a state have different types,
+    and every type of the states there. TLC compares fields in contract order and stops at
+    the first difference, so a later field can have any type. A model value differs from
     every value of another type.
-
-    Raises
-        ToolError: the first field that differs holds values of two types.
     """
-    if state == observed:
-        return True
-    field, actual, expected = next(item for item in zip(fields, state, observed) if item[1] != item[2])
-    if _kind(actual) != _kind(expected) and field not in graph.named:
-        raise ToolError(f"Cannot check equality of {_kind(actual)} and {_kind(expected)} for {field}")
-    return False
+    conflicts = set()
+    for state in states:
+        if state != observed:
+            i, actual, expected = next(
+                item for item in zip(count(), state, observed) if item[1] != item[2])
+            if _kind(actual) != _kind(expected) and fields[i] not in graph.named:
+                conflicts.add(i)
+    if not conflicts:
+        return None
+    first = min(conflicts)
+    return first, {_kind(state[first]) for state in states if state[:first] == observed[:first]}
 
 
 def _names(edges: list[list[Edge]]) -> list[list[str]]:
@@ -172,7 +179,7 @@ def match(
     `Projection.trace` returns them.
 
     Raises
-        ToolError: a row and a candidate state hold values of two types.
+        ToolError: an observation and a candidate state have different types in a field.
     """
     nodes = graph.nodes
     result = Match(graph, [], [])
@@ -187,7 +194,13 @@ def match(
         else:
             candidates = [(None, None, target) for target in graph.initial]
 
-        matching = [e for e in candidates if _agrees(graph, fields, nodes[e[2]].key, observed)]
+        states = [nodes[target].key for _, _, target in candidates]
+        if conflict := _incomparable(graph, fields, states, observed):
+            position, kinds = conflict
+            field = fields[position]
+            problem = type_conflict(field, rows[index][field], kinds, _kind(observed[position]))
+            raise unusable(ToolError, index + 1, problem, field)
+        matching = [e for e, state in zip(candidates, states) if state == observed]
 
         actions = allowed[index] if allowed else None
         selected = matching if actions is None else [e for e in matching if e[1] in actions]

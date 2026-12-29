@@ -1,13 +1,17 @@
-"""Explain a rejected trace from what the test observed. Hidden model values stay out."""
+"""Explain what is wrong with an observation from what the test observed. Hidden model values stay out."""
 
 from __future__ import annotations
 
 import re
+import reprlib
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
-from typing import NamedTuple
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._projection import Scalar, Trace
+
+if TYPE_CHECKING:
+    from ._recorder import Origin
 
 _WIDTH = 80
 _EARLIER = 8
@@ -43,13 +47,43 @@ def _subject(details: dict) -> str | None:
     return f"{details['call']}()" if details["call"] else None
 
 
+def _place(lines: Sequence[str]) -> str:
+    line, *helper = lines
+    return line + (f", through line {helper[0].rpartition(':')[2]}" if helper else "")
+
+
 def _source(details: dict) -> str:
     """The place in the test, as its own line."""
     if not details["lines"]:
         return ""
-    line, *helper = details["lines"]
-    through = f", through line {helper[0].rpartition(':')[2]}" if helper else ""
-    return f"\n  {'Called from' if details['call'] else 'Recorded at'} {line}{through}"
+    return f"\n  {'Called from' if details['call'] else 'Recorded at'} {_place(details['lines'])}"
+
+
+def origin_text(origin: Origin) -> str:
+    """Says where an observation comes from if the message above names no call. Can be empty."""
+    if not origin.call:
+        return f"  Recorded at {_place(origin.lines)}" if origin.lines else ""
+    return f"  After {origin.call}()" + (f", called from {_place(origin.lines)}" if origin.lines else "")
+
+
+def type_conflict(field: str, value: Scalar, kinds: Collection[str], observed: str) -> str:
+    """
+    Explains why TLC cannot compare a value of the type `observed` with model values of the
+    types `kinds`.
+    """
+    articles = {"boolean": "a boolean", "integer": "an integer", "string": "a string"}
+    model = f"the model has {' or '.join(articles[kind] for kind in sorted(kinds))} here"
+    if observed in kinds:
+        return (f"{model}, which TLA+ cannot compare. "
+                f"List a field that tells them apart before {field}")
+    shown = reprlib.repr(str.__str__(value)) if isinstance(value, str) else _show(value)
+    text = f"got the {observed} {shown}, but {model}"
+    # Other conversions would hide a wrong value, such as bool("False").
+    if kinds == {"boolean"} and shown in ("0", "1"):
+        return f"{text}. Convert it with bool()"
+    if kinds == {"integer"} and (observed == "boolean" or re.fullmatch(r"-?\d+", value)):
+        return f"{text}. Convert it with int()"
+    return text
 
 
 def _headline(model: str, details: dict) -> str:
