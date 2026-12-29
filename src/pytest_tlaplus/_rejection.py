@@ -43,6 +43,15 @@ def _subject(details: dict) -> str | None:
     return f"{details['call']}()" if details["call"] else None
 
 
+def _source(details: dict) -> str:
+    """The place in the test, as its own line."""
+    if not details["lines"]:
+        return ""
+    line, *helper = details["lines"]
+    through = f", through line {helper[0].rpartition(':')[2]}" if helper else ""
+    return f"\n  {'Called from' if details['call'] else 'Recorded at'} {line}{through}"
+
+
 def _headline(model: str, details: dict) -> str:
     index = details["observation"]
     subject = _subject(details)
@@ -111,8 +120,24 @@ def _by_field(
     return table(before[first:], allowed[:shown]), shown
 
 
+def _way(details: dict) -> str:
+    """Tells a skipped step, a call without an effect and an impossible state apart."""
+    first = details["observation"] == 1
+    if not first and not details["changed"]:
+        return "No observed value changed" + (", but every step allowed here changes one" if details["alternatives"] else "")
+    if path := details["steps_needed"]:
+        names = [*map(_brief, path[:_PATH]), *(["..."] if len(path) > _PATH else [])]
+        count = f"{len(path)} step{'s' if len(path) > 1 else ''}{' from the start' if first else ''}"
+        return f"The model needs {count} to get here: {' > '.join(names)}"
+    if details["state_exists"]:
+        return f"The model has this state, but cannot get to it from {'the start' if first else 'here'}"
+    if "bounds" in details:
+        return "The model has no such state within its bounds"
+    return "The model never allows this state"
+
+
 def _reasons(details: dict) -> list[str]:
-    lines = []
+    lines = [_way(details)] if details["reason"] in ("transition", "initial") else []
     if details["reason"] == "action":
         lines.append(f"{_any(details['matching_actions'])} leads to this state, but the label "
                      f"{details['label']!r} stands for {_any(details['allowed_actions'])}")
@@ -156,7 +181,7 @@ def rejection_text(details: dict, rows: Trace) -> str:
         lines.append(f"{more} more {kind}{'s are' if more > 1 else ' is'} allowed")
     if notes := _reasons(details):
         lines += ["", *notes]
-    return "\n\n" + "\n".join(f"  {line}" if line else "" for line in lines)
+    return _source(details) + "\n\n" + "\n".join(f"  {line}" if line else "" for line in lines)
 
 
 def explain(model: str, details: dict, rows: Trace) -> str:

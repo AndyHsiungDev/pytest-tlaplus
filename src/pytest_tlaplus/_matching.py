@@ -71,6 +71,30 @@ def _agrees(graph: Graph, fields: tuple[str, ...], state: Key, observed: Key) ->
     return False
 
 
+def _names(edges: list[list[Edge]]) -> list[list[str]]:
+    return [sorted({name for _, name, _ in gap}) for gap in edges]
+
+
+def _steps_needed(
+    graph: Graph, start: frozenset[str], goal: frozenset[str], required: frozenset[str]
+) -> list[list[str]] | None:
+    """
+    Finds the shortest ways from `start` to `goal` that break no required rule. Returns the
+    actions that can take each step, or None if there is no way.
+    """
+    layers, edges, seen = [start], [], set(start)
+    while layers[-1] and not layers[-1] & goal:
+        edges.append([
+            (source, action, target)
+            for source in layers[-1] for action, target in graph.edges.get(source, ())
+            if target not in seen and not graph.nodes[target].failed & required
+        ])
+        layers.append(frozenset(target for _, _, target in edges[-1]))
+        seen |= layers[-1]
+    layers[-1] &= goal
+    return _names(_live(layers, edges)[1]) if layers[-1] else None
+
+
 def _rejection(
     result, rows, keys, index, fields, required, previous, candidates, matching, selected, allowed, reason
 ):
@@ -93,14 +117,20 @@ def _rejection(
         failures.append(dict(action=action, row=node.row, failed=sorted(failed)))
 
     details = dict(
-        observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None, call=None,
+        observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None, call=None, lines=[],
         predecessor_count=len(previous), candidate_count=len(selected),
         alternatives=[alternatives[key] for key in sorted(alternatives)],
         rule_failures=sorted(failures, key=lambda f: (f["action"], f["failed"])),
         universal_rules=sorted(universal), changed=[],
         # The actions into each observation before this one.
-        possible_actions=[sorted({name for _, name, _ in gap}) for gap in _live(result.layers, result.edges)[1]],
+        possible_actions=_names(_live(result.layers, result.edges)[1]),
     )
+    if not matching:
+        legal = {state for state, node in graph.nodes.items() if not node.failed & required}
+        goal = frozenset(state for state in legal if graph.nodes[state].key == keys[index])
+        start = previous if index else graph.initial & legal
+        details.update(state_exists=bool(goal),
+                       steps_needed=_steps_needed(graph, start, goal, required) if goal else None)
     if reason == "action":
         details.update(matching_actions=sorted({name for _, name, _ in matching}), allowed_actions=sorted(allowed))
     if index:

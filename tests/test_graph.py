@@ -82,9 +82,10 @@ free == Limit - sold
 def test_a_state_that_tlc_prints_on_several_lines_is_read(tmp_path):
     module = tmp_path / "Wide.tla"
     names = "alpha beta gamma delta epsilon zeta eta theta iota kappa".split()
+    start = r" /\ ".join(f'{name} = "{name} {name} {name}"' for name in names)
     module.write_text(f"""---- MODULE Wide ----
 VARIABLES {", ".join(names)}
-Init == {" /\\ ".join(f'{name} = "{name} {name} {name}"' for name in names)}
+Init == {start}
 Next == UNCHANGED <<{", ".join(names)}>>
 ====
 """)

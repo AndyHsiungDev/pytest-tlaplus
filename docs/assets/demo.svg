@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="516" viewBox="0 0 880 516" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">
-<rect width="880" height="516" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="594" viewBox="0 0 880 594" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16">
+<rect width="880" height="594" rx="10" fill="#0d1117"/>
 <circle cx="24" cy="24" r="6" fill="#f85149"/><circle cx="46" cy="24" r="6" fill="#d29922"/><circle cx="68" cy="24" r="6" fill="#3fb950"/>
 <text x="440" y="30" fill="#8b949e" text-anchor="middle" font-size="13">pytest-tlaplus: the assertion passes, the trace does not</text>
 <text x="28" y="72" fill="#8b949e" xml:space="preserve"># order.py: the payment write is removed.</text>
@@ -12,8 +12,10 @@
 <text x="28" y="306" fill="#e6edf3" xml:space="preserve">$ python -m pytest -q tests/test_trace.py</text>
 <text x="28" y="332" fill="#f85149" xml:space="preserve">F                                                               [100%]</text>
 <text x="28" y="358" fill="#f85149" xml:space="preserve">Order does not allow pay() at observation 2, after the initial state</text>
-<text x="28" y="410" fill="#8b949e" xml:space="preserve">     step   status  paid   shipped</text>
-<text x="28" y="436" fill="#e6edf3" xml:space="preserve">  1  start  new     False  False</text>
-<text x="28" y="462" fill="#f85149" xml:space="preserve">  2  pay()  paid    False  False    &lt;- not allowed</text>
-<text x="28" y="488" fill="#3fb950" xml:space="preserve">     Pay    paid    True   False    &lt;- the only step allowed</text>
+<text x="28" y="384" fill="#8b949e" xml:space="preserve">  Called from tests/test_trace.py:38, through line 27</text>
+<text x="28" y="436" fill="#8b949e" xml:space="preserve">     step   status  paid   shipped</text>
+<text x="28" y="462" fill="#e6edf3" xml:space="preserve">  1  start  new     False  False</text>
+<text x="28" y="488" fill="#f85149" xml:space="preserve">  2  pay()  paid    False  False    &lt;- not allowed</text>
+<text x="28" y="514" fill="#3fb950" xml:space="preserve">     Pay    paid    True   False    &lt;- the only step allowed</text>
+<text x="28" y="566" fill="#e6edf3" xml:space="preserve">  The model never allows this state</text>
 </svg>

@@ -48,7 +48,7 @@ def counter(size):
 def test_a_failure_names_the_call_the_path_before_it_and_the_legal_step(pytester):
     for path in (EXAMPLES / "Withdrawals.tla", EXAMPLES / "Withdrawals.cfg"):
         shutil.copy(path, pytester.path)
-    pytester.makepyfile("""
+    test = pytester.makepyfile("""
         from pathlib import Path
 
         import pytest
@@ -84,8 +84,10 @@ def test_a_failure_names_the_call_the_path_before_it_and_the_legal_step(pytester
     """)
     result = pytester.runpytest_subprocess("-q")
     result.assert_outcomes(failed=1)
+    line = test.read_text().splitlines().index('    account.settle("B")') + 1
     assert text(
         "Withdrawals does not allow settle() at observation 5, after ReadA > ReadB > SettleA",
+        f"  Called from {test.name}:{line}",
         "",
         "     step      event    balance  a        b",
         "  1  start     start    10       new      new",
@@ -94,6 +96,8 @@ def test_a_failure_names_the_call_the_path_before_it_and_the_legal_step(pytester
         "  4  SettleA   SettleA  3        paid     pending",
         "  5  settle()  SettleB  -4       paid     paid     <- not allowed",
         "     SettleB   SettleB  3        paid     refused  <- the only step allowed",
+        "",
+        "  The model never allows this state",
     ) in result.stdout.str()
 
 
@@ -109,6 +113,8 @@ def test_a_direct_check_explains_the_same(tmp_path):
         "  3  observed  5       <- not allowed",
         "     Enter     2       <- allowed",
         "     Reset     0       <- allowed",
+        "",
+        "  The model never allows this state",
     )
     assert caught.value.details["possible_actions"] == [["Enter"]]
 
@@ -125,6 +131,8 @@ def test_a_wrong_start():
         "     step      x",
         "  1  observed  1  <- not allowed",
         "     start     0  <- the only initial state",
+        "",
+        "  The model never allows this state",
     )
 
 
@@ -190,14 +198,14 @@ def test_a_long_trace_shows_the_steps_before_the_failure():
     lines = reject(nodes, edges, *range(40), 50).splitlines()
     assert lines[0] == "Model does not allow observation 41, after ... > Add > Add > Add > Add"
     assert lines[3:5] == ["      32 earlier observations", "  33  Add       32"]
-    assert lines[-2:] == ["  41  observed  50  <- not allowed", "      Add       40  <- the only step allowed"]
-    assert len(lines) == 14
+    assert lines[12:14] == ["  41  observed  50  <- not allowed", "      Add       40  <- the only step allowed"]
+    assert lines[14] == ""
 
 
 def test_many_legal_steps_are_cut():
     nodes = {"s": node(x=0), **{str(n): node(x=n) for n in range(1, 8)}}
     output = reject(nodes, {"s": tuple(("Go", str(n)) for n in range(1, 8))}, 0, 9)
-    assert output.count("<- allowed") == 5 and output.endswith("\n  2 more steps are allowed")
+    assert output.count("<- allowed") == 5 and "\n  2 more steps are allowed\n\n" in output
 
 
 ORDER = dict(cart_status="open", items_in_cart=2, stock_reserved=0, stock_available=5,
@@ -222,6 +230,8 @@ def test_a_table_that_is_too_wide_has_one_line_per_field():
         "  payment_status   none      captured  captured    captured",
         "  amount_captured  0         20        20          20",
         "  shipment_status  none      none      dispatched  dispatched",
+        "",
+        "  The model never allows this state",
     )
 
 
@@ -254,13 +264,108 @@ def test_a_wide_table_drops_the_legal_steps_that_do_not_fit():
     output = reject(nodes, edges, ORDER, dict(ORDER, items_in_cart=9))
     assert max(map(len, output.splitlines())) <= 80
     shown = output.splitlines()[2].count("allowed")
-    assert 1 <= shown < 6 and output.endswith(f"\n  {6 - shown} more steps are allowed")
+    assert 1 <= shown < 6 and f"\n  {6 - shown} more steps are allowed\n\n" in output
 
 
 def test_the_closest_legal_steps_come_first():
     nodes = {"s": node(x=0, y=0), **{str(n): node(x=n, y=0) for n in range(1, 10)}}
     output = reject(nodes, {"s": tuple(("Go", str(n)) for n in range(1, 10))}, dict(x=0, y=0), dict(x=8, y=8))
     assert next(line for line in output.splitlines() if "<- allowed" in line).split()[:3] == ["Go", "8", "0"]
+
+
+LEASE = {
+    "s": node(holder="nobody", jobs=0), "a": node(holder="w1", jobs=0), "b": node(holder="w2", jobs=0),
+    "c": node(holder="w1", jobs=1), "d": node(holder="nobody", jobs=1),
+}
+LEASE_EDGES = {
+    "s": (("Acquire", "a"), ("Acquire", "b")), "a": (("Release", "s"), ("Work", "c")),
+    "b": (("Release", "s"),), "c": (("Release", "d"),),
+}
+
+
+def lease(holder, jobs):
+    return dict(holder=holder, jobs=jobs)
+
+
+def hint(*rows, nodes=LEASE, edges=LEASE_EDGES, **options):
+    """The lines below the table."""
+    return reject(nodes, edges, *rows, **options).split("\n\n")[2:]
+
+
+def test_a_call_that_does_two_steps_of_the_model():
+    assert hint(lease("nobody", 0), lease("w1", 1)) == ["  The model needs 2 steps to get here: Acquire > Work"]
+
+
+def test_a_call_that_changes_nothing():
+    assert hint(lease("nobody", 0), lease("w1", 0), lease("w1", 0)) == [
+        "  No observed value changed, but every step allowed here changes one"]
+    # The same values would also be back after two steps.
+    assert hint(lease("nobody", 0), lease("w1", 0), lease("nobody", 0), lease("nobody", 0)) == [
+        "  No observed value changed, but every step allowed here changes one"]
+
+
+def test_a_call_that_changes_nothing_where_the_model_stops():
+    nodes, edges = {"s": node(x=0), "a": node(x=1)}, {"s": (("Go", "a"),)}
+    assert hint(0, 1, 1, nodes=nodes, edges=edges) == ["  No observed value changed\n  The model allows no step here"]
+
+
+def test_a_state_that_the_model_never_allows():
+    assert hint(lease("nobody", 0), lease("w1", 5)) == ["  The model never allows this state"]
+
+
+def test_a_state_that_the_model_cannot_get_to_any_more():
+    assert hint(lease("nobody", 0), lease("w1", 0), lease("w1", 1), lease("w2", 0)) == [
+        "  The model has this state, but cannot get to it from here"]
+
+
+def test_a_start_that_the_model_reaches_later():
+    assert hint(lease("w1", 1), lease("nobody", 1)) == [
+        "  The model needs 2 steps from the start to get here: Acquire > Work"]
+    assert hint(lease("w1", 0), lease("w1", 1)) == ["  The model needs 1 step from the start to get here: Acquire"]
+
+
+def test_a_long_way_is_cut():
+    nodes, edges = counter(12)
+    assert hint(0, 12, nodes=nodes, edges=edges) == [
+        "  The model needs 12 steps to get here: Add > Add > Add > Add > ..."]
+
+
+def test_every_shortest_way_counts():
+    nodes = {"s": node(x=0), "a": node(x=1), "b": node(x=2), "c": node(x=3), "d": node(x=4)}
+    edges = {"s": (("Push", "a"), ("Pull", "b"), ("Lose", "d")), "a": (("Send", "c"), ("Drop", "s")),
+             "b": (("Send", "c"),), "d": (("Find", "e"),)}
+    nodes["e"] = node(x=5)
+    assert hint(0, 3, nodes=nodes, edges=edges) == [
+        "  The model needs 2 steps to get here: Pull or Push > Send"]
+
+
+def test_a_way_never_breaks_a_required_rule():
+    nodes = {"s": node(x=0), "a": node("Safe", x=1), "b": node(x=2)}
+    edges = {"s": (("Break", "a"),), "a": (("Mend", "b"),)}
+    assert hint(0, 2, nodes=nodes, edges=edges, required=("Safe",))[0].startswith(
+        "  The model has this state, but cannot get to it from here")
+    assert hint(0, 2, nodes=nodes, edges=edges)[0].startswith("  The model needs 2 steps")
+    nodes, edges = {"s": node(x=0), "a": node("Safe", x=1), "b": node(x=2)}, {"a": (("Mend", "b"),)}
+    assert hint(2, 0, nodes=nodes, edges=edges, initial=("s", "a"), required=("Safe",)) == [
+        "  The model has this state, but cannot get to it from the start"]
+
+
+def test_a_state_that_breaks_a_rule_somewhere_else_is_never_allowed():
+    nodes = {"s": node(x=0), "a": node(x=1), "b": node("Safe", x=2)}
+    edges = {"s": (("Go", "a"),), "a": (("Go", "b"),)}
+    assert hint(0, 2, nodes=nodes, edges=edges, required=("Safe",)) == ["  The model never allows this state"]
+
+
+def test_a_bounded_model_may_allow_a_state_that_tlc_did_not_see():
+    assert hint(lease("nobody", 0), lease("w1", 5), bounds=["FewJobs"]) == [
+        "  The model has no such state within its bounds\n"
+        "  Bounds: FewJobs. TLC does not explore beyond them"]
+
+
+def test_a_broken_rule_or_a_wrong_label_needs_no_way():
+    nodes, edges = {"s": node(x=0), "a": node("Safe", x=1)}, {"s": (("Go", "a"),), "a": (("Back", "s"),)}
+    assert hint(0, 1, nodes=nodes, edges=edges, required=("Safe",)) == [
+        "  Go leads to this state, but breaks Safe\n  The model allows no step here"]
 
 
 def test_values_that_look_alike_stay_apart():
@@ -302,4 +407,4 @@ def test_only_a_watched_method_names_its_observation():
         with recorder.transaction(lambda: {"x": 0}):
             pass
         recorder.observe("paid", x=0)
-    assert recordings[0].calls == [None, "pay", "ship", None, None]
+    assert [origin.call for origin in recordings[0].origins] == [None, "pay", "ship", None, None]

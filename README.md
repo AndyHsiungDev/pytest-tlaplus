@@ -60,17 +60,20 @@ test fails:
 
 ```text
 OrderApproval does not allow place_order() at observation 2, after the initial state
+  Called from tests/test_orders.py:25
 
      step           order   approval
   1  start          draft   pending
   2  place_order()  placed  pending   <- not allowed
      Approve        draft   complete  <- the only step allowed
+
+  The model never allows this state
 ```
 
 Observation 1 is a draft order with a pending approval. `place_order()` then
 places the order while the approval is still pending, which the model does not
-allow. The last line shows the only step that the model allows here, which is to
-complete the approval.
+allow. The last row of the table shows the only step that the model allows here, which
+is to complete the approval.
 
 **Stale reads**
 
@@ -98,6 +101,7 @@ the second `settle`:
 
 ```text
 Withdrawals does not allow settle() at observation 5, after ReadA > ReadB > SettleA
+  Called from tests/test_withdrawals.py:36
 
      step      event    balance  a        b
   1  start     start    10       new      new
@@ -106,6 +110,8 @@ Withdrawals does not allow settle() at observation 5, after ReadA > ReadB > Sett
   4  SettleA   SettleA  3        paid     pending
   5  settle()  SettleB  -4       paid     paid     <- not allowed
      SettleB   SettleB  3        paid     refused  <- the only step allowed
+
+  The model never allows this state
 ```
 
 An assertion on the balance would also catch this bug, but someone has to

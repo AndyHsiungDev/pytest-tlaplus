@@ -25,7 +25,9 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
 **New**
 
 - A [rejected trace](runtime.md#reading-a-rejection) names the call that the model does not
-  allow and shows the steps before it in a table, next to what the model allows instead.
+  allow and its line in the test. A table shows the steps before it, next to what the model
+  allows instead. The line below says whether the model needs several steps to get there,
+  nothing changed or the model never allows the state.
 - Trace checks read the `.cfg` that you run in TLC, with `SPECIFICATION`, sets, overrides and
   constraints. The guide lists [how they treat each section](existing-project.md#configuration-compatibility).
 - An observation can hold a [model value](existing-project.md#observe-a-model-value) as the

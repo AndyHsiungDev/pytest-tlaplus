@@ -9,13 +9,10 @@ from ._config import TraceConfig, read_config
 from ._labels import ActionMap, Labels
 from ._matching import Match, avoiding, match, violation_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
+from ._recorder import Origin
 from ._rejection import explain
 from ._tlc import PropertyViolation as PropertyViolation
 from ._tools import ToolError as ToolError
-
-
-# The watched method that returned just before each observation.
-Calls = Sequence[str | None]
 
 
 def validate_timeout(value: float) -> float:
@@ -135,7 +132,7 @@ class Contract:
 
     def _verify(
         self, observations: Trace, *, scenario: str | None = None, fault: str | None = None,
-        labels: Labels | None = None, calls: Calls | None = None,
+        labels: Labels | None = None, origins: Sequence[Origin] | None = None,
     ) -> Match:
         required = self.scenario(scenario)
         challenge = None
@@ -146,7 +143,7 @@ class Contract:
                 raise ValueError(f"Unknown fault {fault!r} for scenario {scenario!r}")
 
         monitor = required.violates if required else None
-        result = self._match(observations, labels=labels, monitor=monitor, calls=calls)
+        result = self._match(observations, labels=labels, monitor=monitor, origins=origins)
         try:
             self._obligation(result, observations, required, challenge)
         except (TraceMismatch, ObligationError, ValueError) as exc:
@@ -227,7 +224,8 @@ class Contract:
         return steps and violation_text(self.module.stem, self.config.name, required, steps)
 
     def _match(
-        self, observations: Trace, *, labels: Labels | None, monitor: str | None, calls: Calls | None = None,
+        self, observations: Trace, *, labels: Labels | None, monitor: str | None,
+        origins: Sequence[Origin] | None = None,
     ) -> Match:
         projection = self._projection()
         keys = projection.trace(observations)
@@ -239,7 +237,8 @@ class Contract:
         result.violation = self._violation(graph)
         if result.rejection:
             index = result.rejection["observation"] - 1
-            result.rejection.update(label=labels[index] if labels else None, call=calls[index] if calls else None)
+            origin = origins[index] if origins else Origin()
+            result.rejection.update(label=labels[index] if labels else None, call=origin.call, lines=list(origin.lines))
         # The graph lacks a step beyond a bound, although the model may allow it.
         if result.rejection and self._settings.bounds and result.rejection["reason"] != "invariant":
             result.rejection["bounds"] = list(self._settings.bounds)

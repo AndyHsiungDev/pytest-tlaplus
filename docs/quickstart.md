@@ -103,14 +103,17 @@ failure.
 
 ```text
 Approval does not allow approve() at observation 2, after the initial state
+  Called from test_approval.py:36
 
      step       status    decided
   1  start      pending   False
   2  approve()  approved  False    <- not allowed
      Approve    approved  True     <- the only step allowed
+
+  The model never allows this state
 ```
 
-The last line shows the step that the model allows. It approves the request
+The last row of the table shows the step that the model allows. It approves the request
 and records the decision. Restore the line to make the test pass again.
 
 ## Add observations to an existing fixture

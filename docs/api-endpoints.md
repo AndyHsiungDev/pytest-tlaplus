@@ -113,11 +113,14 @@ that no model path can explain, and the step that the model allows instead.
 
 ```text
 Approval does not allow post() at observation 2, after the initial state
+  Called from test_fastapi.py:44
 
      step     status    decided
   1  start    pending   False
   2  post()   approved  False    <- not allowed
      Approve  approved  True     <- the only step allowed
+
+  The model never allows this state
 ```
 
 Restore `actor=actor` and rerun the test. A passing trace establishes that

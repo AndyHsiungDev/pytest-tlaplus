@@ -140,6 +140,7 @@ For the [lock model](existing-project.md#observe-a-model-value), a third use giv
 
 ```text
 Lock does not allow observation 6, after Take > Give > Take > Give
+  Recorded at tests/test_lock.py:15
 
      step      owner   uses
   1  start     Nobody  0
@@ -149,6 +150,7 @@ Lock does not allow observation 6, after Take > Give > Take > Give
   5  Give      Nobody  2
   6  observed  w1      3     <- not allowed
 
+  The model has no such state within its bounds
   The model allows no step here
   Bounds: FewUses. TLC does not explore beyond them
 ```
@@ -217,7 +219,11 @@ timestamp is available to tell us why the intermediate state is missing.
 | `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output |
 
 A rejection starts with the step that the model does not allow and the path before it.
-The table below it shows
+The next line is the place in the test that made the call or recorded the observation. If a
+helper in the same file did it, you get the line of the test and then the line of the helper,
+as in `tests/test_order.py:38, through line 27`.
+
+The table shows
 
 - the last eight observations before the rejected one. Each has the name of the model action
   that explains it, such as `Pay`. If several fit, it reads `Pay or Refund` or `Pay or 3 others`
@@ -231,6 +237,7 @@ A table wider than 80 characters turns on its side, with a line for each field. 
 
 ```text
 Checkout does not allow ship() at observation 6, after AddItem > AddItem > Reserve > Capture
+  Called from tests/test_checkout.py:16
 
   observation      4         5         6           allowed
   step             Reserve   Capture   ship()      Ship
@@ -241,10 +248,29 @@ Checkout does not allow ship() at observation 6, after AddItem > AddItem > Reser
   payment_status   none      captured  captured    captured
   amount_captured  0         20        20          20
   shipment_status  none      none      dispatched  dispatched
+
+  The model never allows this state
 ```
+
+The line below the table says how the model could get to the rejected state
+
+| Line | What to look at first |
+| --- | --- |
+| `The model needs 2 steps to get here: Reserve > Capture` | One call did the work of several steps, or an observation between them is missing |
+| `The model needs 1 step from the start to get here: Acquire` | The first observation came too late, or the fixture starts in the wrong state |
+| `No observed value changed, but every step allowed here changes one` | The call had no effect, or no field shows its effect |
+| `The model has this state, but cannot get to it from here` | An earlier step rules this one out |
+| `The model never allows this state` | The values themselves. Compare them with the allowed steps |
+| `The model has no such state within its bounds` | The same, or the [bounds](#choosing-bounds) are too small |
+
+The steps are the shortest way. They keep every required invariant.
 
 If an action leads to the rejected state but breaks a required invariant, or is not one that
 the label stands for, a line below the table says so.
+
+There is no line of the test for a direct `Contract.check`, or if the application makes the
+call in a thread of its own. On Python 3.11, a call that runs in an `asyncio` task has no
+line either, or only that of `asyncio.run`.
 
 `TraceMismatch.observation` and `TraceMismatch.details` hold the same facts for code, with
 every alternative, the changed fields, the predecessor count and all actions that may

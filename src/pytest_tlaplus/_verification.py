@@ -75,7 +75,7 @@ class Verification:
             with model_profile(self.contract, self.root) as profile:
                 result = self.contract._verify(
                     recording.rows, scenario=self.scenario, fault=self.fault,
-                    labels=recording.labels, calls=recording.calls,
+                    labels=recording.labels, origins=recording.origins,
                 )
                 profile["dependencies"] = dict(result.graph.dependencies)
             if outcome.profile is not None and outcome.profile != profile:
@@ -171,7 +171,7 @@ class Verification:
             scenario = self.contract.scenario(self.scenario)
             with model_profile(self.contract, self.root) as profile:
                 result = self.contract._match(
-                    recording.rows, labels=recording.labels, calls=recording.calls,
+                    recording.rows, labels=recording.labels, origins=recording.origins,
                     monitor=scenario.violates if scenario else None,
                 )
                 self.outcome.violation = result.violation
