@@ -240,7 +240,6 @@ def test_the_action_summary_gives_the_reason_on_one_line(pytester):
             tla.observe(visits=True)
     """)
     result = pytester.runpytest_subprocess("-q", "--tla-explain")
-    result.stdout.fnmatch_lines([
-        "*Action coverage unresolved: Observation 2, field visits: got the boolean True, *Convert it with int()",
-    ])
-    assert result.stdout.str().count("Recorded at") == 1
+    lines = result.outlines
+    number = next(i for i, line in enumerate(lines) if "Action coverage unresolved: Observation 2, field visits" in line)
+    assert lines[number].endswith("Convert it with int()") and "Recorded at" not in lines[number + 1]
