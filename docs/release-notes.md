@@ -18,9 +18,16 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
 - The `examples`, `generation`, `comparison` and `benchmark` extras are gone. They held
   tools for working on this project, and a plain install never included them. If your
   requirement names one, remove it and list the packages that you use, such as `hypothesis`.
+- The text of a rejected trace is new and no longer contains `TraceMismatch` or
+  "no matching TLA+ path". Change scripts that search the output for them. The exception
+  and its attributes are the same.
 
 **New**
 
+- A [rejected trace](runtime.md#reading-a-rejection) names the call that the model does not
+  allow and its line in the test. A table shows the steps before it, next to what the model
+  allows instead. The line below says whether the model needs several steps to get there,
+  nothing changed or the model never allows the state.
 - Trace checks read the `.cfg` that you run in TLC, with `SPECIFICATION`, sets, overrides and
   constraints. The guide lists [how they treat each section](existing-project.md#configuration-compatibility).
 - An observation can hold a [model value](existing-project.md#observe-a-model-value) as the

@@ -1,10 +1,12 @@
 import json
+import sys
 from functools import partial
 from pathlib import Path
 
 import pytest
 
 from . import _attempt, _diagnostics, _distributed, _generated, _models, _obligations, _reuse, _session
+from ._evidence import portable
 from ._recorder import Recorder
 from ._store import Store
 from ._tlc import PropertyViolation, standalone
@@ -136,11 +138,24 @@ def pytest_collection_finish(session: pytest.Session) -> None:
         session.config.stash[_run] = _session.Run(_session.collect(session.items))
 
 
+def _recorder_of(item: pytest.Item) -> Recorder:
+    """The one recorder of a test. An inherited test has code in two modules."""
+    if _recorder not in item.stash:
+        root = item.config.invocation_params.dir
+        function = getattr(item, "function", None)
+        modules = getattr(item, "module", None), sys.modules.get(getattr(function, "__module__", None))
+        item.stash[_recorder] = Recorder({
+            module.__name__: portable(Path(module.__file__), root)
+            for module in modules if getattr(module, "__file__", None)
+        })
+    return item.stash[_recorder]
+
+
 @pytest.fixture
 def tla(request: pytest.FixtureRequest) -> Recorder:
     if request.node.get_closest_marker("tla") is None:
         pytest.fail("The tla fixture requires @pytest.mark.tla(contract)")
-    recorder = request.node.stash.setdefault(_recorder, Recorder())
+    recorder = _recorder_of(request.node)
     # Setup can fail before the call hook, and teardown can use the fixture.
     request.addfinalizer(recorder.close)
     return recorder
@@ -222,7 +237,7 @@ def pytest_runtest_call(item: pytest.Item):
             if pair:
                 attempt.outcome.inputs = dict(inputs)
         else:
-            recorder = item.stash.setdefault(_recorder, Recorder())
+            recorder = _recorder_of(item)
             with recorder.execution(check.check, on_error=check.remember):
                 result = yield
         if check.missing:

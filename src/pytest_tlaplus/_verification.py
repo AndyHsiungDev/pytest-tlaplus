@@ -74,7 +74,8 @@ class Verification:
         try:
             with model_profile(self.contract, self.root) as profile:
                 result = self.contract._verify(
-                    recording.rows, scenario=self.scenario, fault=self.fault, labels=recording.labels
+                    recording.rows, scenario=self.scenario, fault=self.fault,
+                    labels=recording.labels, origins=recording.origins,
                 )
                 profile["dependencies"] = dict(result.graph.dependencies)
             if outcome.profile is not None and outcome.profile != profile:
@@ -170,7 +171,7 @@ class Verification:
             scenario = self.contract.scenario(self.scenario)
             with model_profile(self.contract, self.root) as profile:
                 result = self.contract._match(
-                    recording.rows, labels=recording.labels,
+                    recording.rows, labels=recording.labels, origins=recording.origins,
                     monitor=scenario.violates if scenario else None,
                 )
                 self.outcome.violation = result.violation
@@ -181,12 +182,7 @@ class Verification:
             return dict(record, verdict="unavailable"), _diagnostics.render(record)
         self._coverage(result, profile)
         if details := result.rejection:
-            from ._matching import rejection_text
-            index = details["observation"]
-            mismatch = TraceMismatch(
-                f"{self.contract.module.stem}: no matching TLA+ path at observation {index}"
-                + rejection_text(details), observation=index, details=details,
-            )
+            mismatch = self.contract._mismatch(details, recording.rows)
             record = self._describe(result, recording, profile, mismatch)
             return dict(record, verdict="rejected"), _diagnostics.render(record)
         record = self._describe(result, recording, profile)

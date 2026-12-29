@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._graph import permitted
-from ._matching import Match, avoiding, rejection_text
+from ._matching import Match, avoiding
+from ._rejection import rejection_text
 from ._tools import ToolError
 
 if TYPE_CHECKING:
@@ -108,16 +109,17 @@ def render(record: dict) -> str:
     Formats a record for the terminal. Hidden values appear only if the record holds them.
     """
     if "kind" in record:
-        lines = [f"{record['kind']}: {record['message']}"]
+        # The first line of a mismatch says what it is, and a summary line has little room.
+        lines = [record["message"] if record["kind"] == "TraceMismatch" else f"{record['kind']}: {record['message']}"]
         if record["kind"] == "ObligationError" and "rejected" in record:
-            lines[0] += rejection_text(record)
+            lines[0] += rejection_text(record, record["rows"])
         if record["kind"] == "PropertyViolation":
             lines.append('  See "TLA+ models" at the end of the run for the path to this state')
         if "transcript" in record:
             lines.append(record["transcript"] or "  Use --tla-explain to see the tool output")
     elif record["verdict"] == "fault":
         lines = [f"Fault {record['fault']} rejected at observation {record['observation']}"
-                 + rejection_text(record)]
+                 + rejection_text(record, record["rows"])]
     elif record["verdict"] == "known_violation":
         lines = [f"KNOWN VIOLATION {record['scenario']} ({record['violates']})"]
     else:

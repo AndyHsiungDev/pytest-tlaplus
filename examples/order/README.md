@@ -27,7 +27,7 @@ cp "$example/integration/trace.py" tests/test_trace.py
 python -m pytest -q --tla-report=report.json
 ```
 
-Each of the following commands should exit 1 with `TraceMismatch` at observation 2 while the original shipping assertion succeeds.
+Each of the following commands should exit 1 and reject observation 2 while the original shipping assertion succeeds.
 
 ```sh
 ORDER_FAULT=implementation python -m pytest -m tla

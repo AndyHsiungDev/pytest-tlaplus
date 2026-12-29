@@ -139,18 +139,23 @@ rejected too. The model may still allow the step, so the rejection names the con
 For the [lock model](existing-project.md#observe-a-model-value), a third use gives
 
 ```text
-TraceMismatch: Lock: no matching TLA+ path at observation 6
-  Reason   transition
-  Previous {'owner': 'Nobody', 'uses': 2}
-  Rejected {'owner': 'w1', 'uses': 3}
-  owner    'Nobody' -> 'w1'
-  uses     2 -> 3
-  Predecessors 1, candidates 0
-  Bounds   FewUses. TLC does not explore beyond them
-  No legal alternatives
+Lock does not allow observation 6, after Take > Give > Take > Give
+  Recorded at tests/test_lock.py:15
+
+     step      owner   uses
+  1  start     Nobody  0
+  2  Take      w1      1
+  3  Give      Nobody  1
+  4  Take      w2      2
+  5  Give      Nobody  2
+  6  observed  w1      3     <- not allowed
+
+  The model has no such state within its bounds
+  The model allows no step here
+  Bounds: FewUses. TLC does not explore beyond them
 ```
 
-Shorten the trace or raise the bound. The line appears whenever a constrained model has no
+Shorten the trace or raise the bound. The last line appears whenever a constrained model has no
 matching step, so it does not prove that the bound is the reason.
 
 ## Labeling an action
@@ -213,12 +218,63 @@ timestamp is available to tell us why the intermediate state is missing.
 | `ValueError` | Invalid or incomplete evidence or configuration | Missing fields, unsupported values, fewer than two samples, the named section of the `.cfg` |
 | `ToolError` | No reliable verdict | Java, jar, model syntax, constants, time limit or TLC output |
 
-Inspect `TraceMismatch.observation` and `TraceMismatch.details` for the
-one-based location, changed fields, label, predecessor count and legal
-alternatives. A rejection can occur at initialization, on a transition,
-on an action label or on a required invariant. Different candidates may
-fail different predicates. Only a rule that excludes every candidate is
-reported as universally failed. The terminal shows up to five alternatives.
+A rejection starts with the step that the model does not allow and the path before it.
+The next line is the place in the test that made the call or recorded the observation. If a
+helper in the same file did it, you get the line of the test and then the line of the helper,
+as in `tests/test_order.py:38, through line 27`.
+
+The table shows
+
+- the last eight observations before the rejected one. Each has the name of the model action
+  that explains it, such as `Pay`. If several fit, it reads `Pay or Refund` or `Pay or 3 others`
+- the rejected observation. It has the name of the watched method that returned just before
+  it, such as `settle()`, or its [label](#labeling-an-action). Otherwise it reads `observed`
+- up to five steps that the model allows instead. The ones that differ in the fewest fields
+  come first
+
+A table wider than 80 characters turns on its side, with a line for each field. There
+`<- not allowed` marks each field whose value no allowed step gives.
+
+```text
+Checkout does not allow ship() at observation 6, after AddItem > AddItem > Reserve > Capture
+  Called from tests/test_checkout.py:16
+
+  observation      4         5         6           allowed
+  step             Reserve   Capture   ship()      Ship
+  cart_status      reserved  reserved  complete    complete
+  items_in_cart    2         2         2           2
+  stock_reserved   2         2         2           0           <- not allowed
+  stock_available  3         3         3           3
+  payment_status   none      captured  captured    captured
+  amount_captured  0         20        20          20
+  shipment_status  none      none      dispatched  dispatched
+
+  The model never allows this state
+```
+
+The line below the table says how the model could get to the rejected state
+
+| Line | What to look at first |
+| --- | --- |
+| `The model needs 2 steps to get here: Reserve > Capture` | One call did the work of several steps, or an observation between them is missing |
+| `The model needs 1 step from the start to get here: Acquire` | The first observation came too late, or the fixture starts in the wrong state |
+| `No observed value changed, but every step allowed here changes one` | The call had no effect, or no field shows its effect |
+| `The model has this state, but cannot get to it from here` | An earlier step rules this one out |
+| `The model never allows this state` | The values themselves. Compare them with the allowed steps |
+| `The model has no such state within its bounds` | The same, or the [bounds](#choosing-bounds) are too small |
+
+The steps are the shortest way. They keep every required invariant.
+
+If an action leads to the rejected state but breaks a required invariant, or is not one that
+the label stands for, a line below the table says so.
+
+There is no line of the test for a direct `Contract.check`, or if the application makes the
+call in a thread of its own. On Python 3.11, a call that runs in an `asyncio` task has no
+line either, or only that of `asyncio.run`.
+
+`TraceMismatch.observation` and `TraceMismatch.details` hold the same facts for code, with
+every alternative, the changed fields, the predecessor count and all actions that may
+explain each earlier step.
 
 An assertion or exception in the test body keeps its original traceback.
 The additional TLA+ section checks the recorded prefix, even on a failed

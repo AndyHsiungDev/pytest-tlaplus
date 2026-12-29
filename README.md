@@ -59,19 +59,21 @@ When the fixture observes the status of both the order and its approval, the
 test fails:
 
 ```text
-TraceMismatch: OrderApproval: no matching TLA+ path at observation 2
-  Reason   transition
-  Previous {'order': 'draft', 'approval': 'pending'}
-  Rejected {'order': 'placed', 'approval': 'pending'}
-  order    'draft' -> 'placed'
-  Predecessors 1, candidates 0
-  Legal alternatives
-    Approve  {'order': 'draft', 'approval': 'complete'}
+OrderApproval does not allow place_order() at observation 2, after the initial state
+  Called from tests/test_orders.py:25
+
+     step           order   approval
+  1  start          draft   pending
+  2  place_order()  placed  pending   <- not allowed
+     Approve        draft   complete  <- the only step allowed
+
+  The model never allows this state
 ```
 
-Observation 1 is a draft order with a pending approval. Observation 2 is a
-placed order whose approval is still pending, which the model does not allow.
-The only legal next step is to complete the approval.
+Observation 1 is a draft order with a pending approval. `place_order()` then
+places the order while the approval is still pending, which the model does not
+allow. The last row of the table shows the only step that the model allows here, which
+is to complete the approval.
 
 **Stale reads**
 
@@ -98,16 +100,18 @@ second withdrawal only if the current balance covers it, so the test fails at
 the second `settle`:
 
 ```text
-TraceMismatch: Withdrawals: no matching TLA+ path at observation 5
-  Reason   transition
-  Previous {'event': 'SettleA', 'balance': 3, 'a': 'paid', 'b': 'pending'}
-  Rejected {'event': 'SettleB', 'balance': -4, 'a': 'paid', 'b': 'paid'}
-  event    'SettleA' -> 'SettleB'
-  balance  3 -> -4
-  b        'pending' -> 'paid'
-  Predecessors 1, candidates 0
-  Legal alternatives
-    SettleB  {'event': 'SettleB', 'balance': 3, 'a': 'paid', 'b': 'refused'}
+Withdrawals does not allow settle() at observation 5, after ReadA > ReadB > SettleA
+  Called from tests/test_withdrawals.py:36
+
+     step      event    balance  a        b
+  1  start     start    10       new      new
+  2  ReadA     ReadA    10       pending  new
+  3  ReadB     ReadB    10       pending  pending
+  4  SettleA   SettleA  3        paid     pending
+  5  settle()  SettleB  -4       paid     paid     <- not allowed
+     SettleB   SettleB  3        paid     refused  <- the only step allowed
+
+  The model never allows this state
 ```
 
 An assertion on the balance would also catch this bug, but someone has to

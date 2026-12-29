@@ -4,7 +4,7 @@ import pytest
 
 from pytest_tlaplus import Contract, ToolError, TraceMismatch
 from pytest_tlaplus._graph import Graph, Node
-from pytest_tlaplus._matching import avoiding, match, rejection_text
+from pytest_tlaplus._matching import avoiding, match
 from pytest_tlaplus._projection import Projection, literal
 from tests.gate import gate, visits
 
@@ -48,7 +48,6 @@ def test_joint_exclusion():
     assert details["reason"] == "invariant" and details["universal_rules"] == []
     assert details["candidate_count"] == 2
     assert sorted(entry["failed"] for entry in details["rule_failures"]) == [["A"], ["B"]]
-    assert "joint" in rejection_text(details).lower()
     assert "hidden" not in str(details)
 
 
@@ -71,15 +70,12 @@ def test_initial_rejection():
     details = check({"s": state(0)}, {}, 1, 0).rejection
     assert details["reason"] == "initial" and "previous" not in details
     assert details["alternatives"] == [{"action": None, "row": {"x": 0}}]
-    assert "Previous" not in rejection_text(details)
 
 
-def test_terminal_alternative_limit():
+def test_hidden_states_do_not_repeat_an_alternative():
     nodes = {"s": state(0), **{str(i): state(i) for i in range(1, 7)}, "extra": state(1, 1)}
     edges = {"s": tuple(("Go", target) for target in nodes if target != "s")}
-    details = check(nodes, edges, 0, 7).rejection
-    assert len(details["alternatives"]) == 6
-    assert "1 omitted" in rejection_text(details)
+    assert len(check(nodes, edges, 0, 7).rejection["alternatives"]) == 6
 
 
 def test_typed_matching():
@@ -119,7 +115,6 @@ def test_transition_rejection(tmp_path):
     with pytest.raises(TraceMismatch) as exc:
         gate(tmp_path).check(visits(0, 1, 5))
     error = exc.value
-    assert str(error).splitlines()[0] == "Gate: no matching TLA+ path at observation 3"
     assert (error.observation, error.details["reason"]) == (3, "transition")
     assert error.details["predecessor_count"] == 2
     assert error.details["previous"] == {"visits": 1}

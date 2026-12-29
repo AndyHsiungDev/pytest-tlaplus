@@ -71,7 +71,34 @@ def _agrees(graph: Graph, fields: tuple[str, ...], state: Key, observed: Key) ->
     return False
 
 
-def _rejection(graph, rows, keys, index, fields, required, previous, candidates, selected, reason):
+def _names(edges: list[list[Edge]]) -> list[list[str]]:
+    return [sorted({name for _, name, _ in gap}) for gap in edges]
+
+
+def _steps_needed(
+    graph: Graph, start: frozenset[str], goal: frozenset[str], required: frozenset[str]
+) -> list[list[str]] | None:
+    """
+    Finds the shortest ways from `start` to `goal` that break no required rule. Returns the
+    actions that can take each step, or None if there is no way.
+    """
+    layers, edges, seen = [start], [], set(start)
+    while layers[-1] and not layers[-1] & goal:
+        edges.append([
+            (source, action, target)
+            for source in layers[-1] for action, target in graph.edges.get(source, ())
+            if target not in seen and not graph.nodes[target].failed & required
+        ])
+        layers.append(frozenset(target for _, _, target in edges[-1]))
+        seen |= layers[-1]
+    layers[-1] &= goal
+    return _names(_live(layers, edges)[1]) if layers[-1] else None
+
+
+def _rejection(
+    result, rows, keys, index, fields, required, previous, candidates, matching, selected, allowed, reason
+):
+    graph = result.graph
     # These are legal next projections before imposing the attempted label.
     # Multiple hidden assignments can admit exactly the same suggestion.
     alternatives = {}
@@ -90,57 +117,28 @@ def _rejection(graph, rows, keys, index, fields, required, previous, candidates,
         failures.append(dict(action=action, row=node.row, failed=sorted(failed)))
 
     details = dict(
-        observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None,
+        observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None, call=None, lines=[],
         predecessor_count=len(previous), candidate_count=len(selected),
         alternatives=[alternatives[key] for key in sorted(alternatives)],
         rule_failures=sorted(failures, key=lambda f: (f["action"], f["failed"])),
         universal_rules=sorted(universal), changed=[],
+        # The actions into each observation before this one.
+        possible_actions=_names(_live(result.layers, result.edges)[1]),
     )
+    if not matching:
+        legal = {state for state, node in graph.nodes.items() if not node.failed & required}
+        goal = frozenset(state for state in legal if graph.nodes[state].key == keys[index])
+        start = previous if index else graph.initial & legal
+        details.update(state_exists=bool(goal),
+                       steps_needed=_steps_needed(graph, start, goal, required) if goal else None)
+    if reason == "action":
+        details.update(matching_actions=sorted({name for _, name, _ in matching}), allowed_actions=sorted(allowed))
     if index:
         details["previous"] = dict(rows[index - 1])
         details["changed"] = [
             field for field, before, after in zip(fields, keys[index - 1], keys[index]) if before != after
         ]
     return details
-
-
-def rejection_text(details: dict) -> str:
-    """
-    Explains a rejection from observed fields only. The text continues the first line of a
-    TraceMismatch message.
-    """
-    lines = [f"Reason   {details['reason']}"]
-    if "previous" in details:
-        lines.append(f"Previous {details['previous']}")
-    lines.append(f"Rejected {details['rejected']}")
-    for field in details["changed"]:
-        lines.append(f"{field:<8} {details['previous'][field]!r} -> {details['rejected'][field]!r}")
-    if details["label"] is not None:
-        lines.append(f"Label    {details['label']!r}")
-    lines.append(f"Predecessors {details['predecessor_count']}, candidates {details['candidate_count']}")
-    if "bounds" in details:
-        lines.append(f"Bounds   {', '.join(details['bounds'])}. TLC does not explore beyond them")
-
-    failures = details["rule_failures"]
-    if failures:
-        if failures[0]["action"] is not None:
-            lines.append("Action   " + ", ".join(sorted({f["action"] for f in failures})))
-        if details["universal_rules"]:
-            lines.append("Failed   " + ", ".join(details["universal_rules"]))
-        else:
-            lines.append("Joint exclusion by different rules")
-        groups = Counter((f["action"], tuple(f["failed"])) for f in failures)
-        if len(groups) > 1:
-            for (action, rules), count in groups.items():
-                lines.append(f"{action or 'Initial'} ({count}) failed " + ", ".join(rules))
-
-    alternatives = details["alternatives"]
-    lines.append("Legal alternatives" if alternatives else "No legal alternatives")
-    for item in alternatives[:5]:
-        lines.append(f"  {item['action'] or 'Initial'}  {item['row']}")
-    if len(alternatives) > 5:
-        lines.append(f"  {len(alternatives) - 5} omitted")
-    return "\n  " + "\n  ".join(lines)
 
 
 def violation_text(module: str, config: str, required: frozenset[str], steps: Steps) -> str:
@@ -200,7 +198,7 @@ def match(
             else:
                 reason = "invariant" if selected else "action"
             result.rejection = _rejection(
-                graph, rows, keys, index, fields, required, previous, candidates, selected, reason
+                result, rows, keys, index, fields, required, previous, candidates, matching, selected, actions, reason
             )
             return result
 
@@ -212,20 +210,28 @@ def match(
     return result
 
 
+def _live(
+    layers: list[frozenset[str]], edges: list[list[Edge]]
+) -> tuple[list[frozenset[str]], list[list[Edge]]]:
+    """Drops the edges that cannot lead to the last row."""
+    layers, edges = layers.copy(), edges.copy()
+    for i in reversed(range(len(edges))):
+        edges[i] = [e for e in edges[i] if e[2] in layers[i + 1]]
+        layers[i] = frozenset(source for source, _, _ in edges[i])
+    return layers, edges
+
+
 def _complete(graph: Graph, layers: list[frozenset[str]], edges: list[list[Edge]]) -> Paths:
     """
-    Drops edges that cannot lead to the last row, then counts the paths and picks a
-    witness. The order follows state contents, because fingerprints differ between runs.
+    Counts the complete paths and picks a witness. The order follows state contents,
+    because fingerprints differ between runs.
     """
-    layers, edges = layers.copy(), edges.copy()
+    layers, edges = _live(layers, edges)
     order = {
         state: json.dumps(graph.nodes[state].values, sort_keys=True)
         for state in set().union(*layers)
     }
-    for i in reversed(range(len(edges))):
-        live = [e for e in edges[i] if e[2] in layers[i + 1]]
-        edges[i] = sorted(live, key=lambda e: (order[e[0]], e[1], order[e[2]]))
-        layers[i] = frozenset(source for source, _, _ in edges[i])
+    edges = [sorted(gap, key=lambda e: (order[e[0]], e[1], order[e[2]])) for gap in edges]
 
     counts = {state: 1 for state in layers[0]}
     states = [min(counts, key=order.get)]

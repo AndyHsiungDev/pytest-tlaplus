@@ -1,4 +1,4 @@
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from inspect import iscoroutinefunction
@@ -7,8 +7,10 @@ from pathlib import Path
 from . import _labels
 from ._config import TraceConfig, read_config
 from ._labels import ActionMap, Labels
-from ._matching import Match, avoiding, match, rejection_text, violation_text
+from ._matching import Match, avoiding, match, violation_text
 from ._projection import Projection, Scalar, Trace, validate_identifiers
+from ._recorder import Origin
+from ._rejection import explain
 from ._tlc import PropertyViolation as PropertyViolation
 from ._tools import ToolError as ToolError
 
@@ -130,7 +132,7 @@ class Contract:
 
     def _verify(
         self, observations: Trace, *, scenario: str | None = None, fault: str | None = None,
-        labels: Labels | None = None,
+        labels: Labels | None = None, origins: Sequence[Origin] | None = None,
     ) -> Match:
         required = self.scenario(scenario)
         challenge = None
@@ -140,7 +142,8 @@ class Contract:
             if challenge is None:
                 raise ValueError(f"Unknown fault {fault!r} for scenario {scenario!r}")
 
-        result = self._match(observations, labels=labels, monitor=required.violates if required else None)
+        monitor = required.violates if required else None
+        result = self._match(observations, labels=labels, monitor=monitor, origins=origins)
         try:
             self._obligation(result, observations, required, challenge)
         except (TraceMismatch, ObligationError, ValueError) as exc:
@@ -156,10 +159,7 @@ class Contract:
     def _obligation(self, result: Match, rows: Trace, required: Scenario | None, challenge: Fault | None):
         if details := result.rejection:
             index = details["observation"]
-            mismatch = TraceMismatch(
-                f"{self.module.stem}: no matching TLA+ path at observation {index}" + rejection_text(details),
-                observation=index, details=details,
-            )
+            mismatch = self._mismatch(details, rows)
             if not challenge:
                 raise mismatch
             if not challenge.matches(index, rows):
@@ -192,6 +192,10 @@ class Contract:
                 if _evaluate(item.name, item.evidence, rows):
                     raise ObligationError(f"Control already shows fault {item.name!r}")
 
+    def _mismatch(self, details: dict, rows: Trace) -> TraceMismatch:
+        return TraceMismatch(explain(self.module.stem, details, rows),
+                             observation=details["observation"], details=details)
+
     def _projection(self) -> Projection:
         if self.module.suffix != ".tla" or not self.module.is_file():
             raise ToolError(f"Cannot find TLA+ module {self.module}")
@@ -219,7 +223,10 @@ class Contract:
         steps = counterexample(graph, required)
         return steps and violation_text(self.module.stem, self.config.name, required, steps)
 
-    def _match(self, observations: Trace, *, labels: Labels | None, monitor: str | None) -> Match:
+    def _match(
+        self, observations: Trace, *, labels: Labels | None, monitor: str | None,
+        origins: Sequence[Origin] | None = None,
+    ) -> Match:
         projection = self._projection()
         keys = projection.trace(observations)
         allowed = _labels.resolve(self.actions, labels, len(observations))
@@ -228,8 +235,10 @@ class Contract:
         result = match(graph, projection.fields, observations, keys, required, allowed)
         result.violates = monitor
         result.violation = self._violation(graph)
-        if result.rejection and labels:
-            result.rejection["label"] = labels[result.rejection["observation"] - 1]
+        if result.rejection:
+            index = result.rejection["observation"] - 1
+            origin = origins[index] if origins else Origin()
+            result.rejection.update(label=labels[index] if labels else None, call=origin.call, lines=list(origin.lines))
         # The graph lacks a step beyond a bound, although the model may allow it.
         if result.rejection and self._settings.bounds and result.rejection["reason"] != "invariant":
             result.rejection["bounds"] = list(self._settings.bounds)

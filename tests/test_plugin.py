@@ -12,7 +12,7 @@ def test_missing_decision_fails_even_when_the_original_assertion_passes(pytester
     pytester.makepyfile(test_mutant=source.replace("self.decision = actor", "pass"))
     result = pytester.runpytest_subprocess("-q")
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*TraceMismatch*Approval*observation 2*"])
+    result.stdout.fnmatch_lines(["Approval does not allow approve() at observation 2, after the initial state"])
 
 
 def test_async_watch_observes_the_result_after_await(pytester):
