@@ -9,13 +9,15 @@ pytest-tlaplus doctor
 python -m pytest --tla-model-check
 ```
 
-Prefer a declared configuration, then the matching sibling. Resolve uncertainty with the project owner. Keep `[contracts.*]` intact. Add only reviewed fields to the generated entry after the model check.
+Prefer a declared configuration, then the matching sibling. Resolve uncertainty with the project owner. Keep `[contracts.*]` intact. Without a trace table, doctor prints one with every variable that can be a field. Remove the ones that the tests cannot read from the application, and add only reviewed fields to the generated entry after the model check.
 
 ```toml
 [models.order.trace]
 fields = ["status", "paid", "shipped"]
 invariants = ["PaymentBeforeShipping"]
 ```
+
+If doctor reports `No field reads`, a trace check can miss a wrong value in the variables that follow. Add each one that the application exposes, or name an operator that shows one value of it. Report the rest as unobserved.
 
 Trace checks use the project's own `.cfg`: SPECIFICATION or INIT and NEXT, constants with sets, model values and overrides, constraints and invariants. They leave PROPERTY and CHECK_DEADLOCK to the standalone check and ignore SYMMETRY and VIEW. Versions up to 0.3.0 refuse most of these sections, so update the plugin before you write a wrapper. Observe a model value as the string of its name. Never delete a directive to obtain a passing check.
 

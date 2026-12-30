@@ -4,12 +4,14 @@ import os
 import re
 import sys
 import tomllib
+from contextlib import suppress
 from importlib.metadata import entry_points
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import _tools
 from ._evidence import portable
+from ._fields import candidates, unread
 from ._models import Model, entries, project_file, sibling_config
 from ._projection import validate_identifiers
 from ._tools import ToolError
@@ -95,6 +97,27 @@ def _parse(module, contract=None):
         _tools.check_syntax(name, library=module.absolute().parent, work=work, timeout=_TIMEOUT)
 
 
+def _suggest(model, *heading):
+    """
+    Prints a `fields` setting for the model, below `heading`.
+
+    Raises
+        ValueError: a trace check cannot read the configuration.
+        ToolError: the variables of the model cannot be determined.
+    """
+    fields, others = candidates(model.module, model.config, timeout=_TIMEOUT)
+    if fields:
+        print(*heading, f"  fields = {json.dumps(fields)}", sep="\n")
+    if others:
+        print(f"  Cannot be fields: {', '.join(others)}. Define an operator for the single value "
+              "to observe and name that instead")
+
+
+def _table(name):
+    key = name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else json.dumps(name, ensure_ascii=False)
+    return f"[models.{key}.trace]"
+
+
 def _doctor(path):
     with TemporaryDirectory(prefix="pytest-tlaplus-") as directory:
         environment = _environment(Path(directory))
@@ -116,15 +139,24 @@ def _doctor(path):
             continue
         print(f"{name} standalone ready")
         if model.trace is None:
-            print(f"{name} trace disabled. Add [models.{name}.trace] with fields")
+            print(f"{name} trace disabled. Add {_table(name)} with fields that a test can observe")
+            try:
+                _suggest(model, f"  {_table(name)}")
+            except (ValueError, ToolError) as exc:
+                print(f"  No suggestion. {exc}")
             continue
         try:
-            _parse(model.module, model.contract())
+            contract = model.contract()
+            _parse(model.module, contract)
+            hidden = unread(model.module, contract._settings, contract.fields, timeout=_TIMEOUT)
         except (ValueError, ToolError) as exc:
             print(f"{name} trace unavailable. {exc}")
             ready = False
+            if isinstance(model.trace, dict) and not model.trace.get("fields"):
+                with suppress(ValueError, ToolError):
+                    _suggest(model)
         else:
-            print(f"{name} trace ready")
+            print(f"{name} trace ready" + (f". No field reads {', '.join(hidden)}" if hidden else ""))
     return 0 if ready else 1
 
 
