@@ -268,6 +268,36 @@ The steps are the shortest way. They keep every required invariant.
 If an action leads to the rejected state but breaks a required invariant, or is not one that
 the label stands for, a line below the table says so.
 
+The table holds only what the test observes. Two steps can then look alike, or a step that
+you expect can be missing, because of a variable that the test does not observe. Run pytest
+with `--tla-explain` to see what the model infers for those variables. Here the test observes
+only `status`
+
+```text
+Payment does not allow observation 2, after the initial state
+  Recorded at tests/test_payment.py:13
+
+     step      status
+  1  start     pending
+  2  observed  refunded  <- not allowed
+     Fail      pending   <- allowed
+     Pay       paid      <- allowed
+
+  The model needs 2 steps to get here: Pay > Refund
+
+  Not observed by the test, inferred from the model:
+
+     step   attempts  gateway
+  1  start  0         down or up
+     Fail   0 -> 1    down -> down or up
+     Pay    0         up
+```
+
+`down or up` means that both fit the observations so far. An arrow shows the value before and
+after a step that changes it, so `Fail` needs `down` and `Pay` needs `up`. Values too wide for
+a table get a list for each variable. Each variable stands alone: the text does not say which
+values occur together. These are values of the model, not facts about the application.
+
 There is no line of the test for a direct `Contract.check`, or if the application makes the
 call in a thread of its own. On Python 3.11, a call that runs in an `asyncio` task has no
 line either, or only that of `asyncio.run`.

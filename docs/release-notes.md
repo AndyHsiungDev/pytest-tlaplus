@@ -28,6 +28,9 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
   allow and its line in the test. A table shows the steps before it, next to what the model
   allows instead. The line below says whether the model needs several steps to get there,
   nothing changed or the model never allows the state.
+- For a rejected trace, `--tla-explain` shows
+  [what the model infers](runtime.md#reading-a-rejection) for the variables that the test does
+  not observe: before the rejected step, and what each allowed step needs and changes.
 - Trace checks read the `.cfg` that you run in TLC, with `SPECIFICATION`, sets, overrides and
   constraints. The guide lists [how they treat each section](existing-project.md#configuration-compatibility).
 - An observation can hold a [model value](existing-project.md#observe-a-model-value) as the
@@ -44,6 +47,8 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
   with the model names the observation, the field, the problem and the line of the test.
   Before, `"José"` gave "Unsupported TLA+ scalar: str", and the `0` that SQLite returns for
   `False` gave "Cannot check equality of boolean and integer".
+- The traceback of a failed Hypothesis test no longer prints states of the model. They held
+  hidden values even without `--tla-explain`.
 
 ## 0.3.0
 

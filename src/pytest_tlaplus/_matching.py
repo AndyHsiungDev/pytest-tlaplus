@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import count
 from typing import TYPE_CHECKING, NamedTuple
 
 from ._projection import Trace, unusable
-from ._rejection import type_conflict
+from ._rejection import type_conflict, unwrap
 from ._tools import ToolError
 
 if TYPE_CHECKING:
@@ -38,6 +37,9 @@ class Match:
     layers: list[frozenset[str]]
     edges: list[list[Edge]]
     rejection: dict | None = None
+    # The edges behind each alternative of the rejection, and those into the rejected row itself.
+    alternatives: list[list[Edge]] = field(default_factory=list)
+    refused: list[Edge] = field(default_factory=list)
     kind: str = "control"
     violates: str | None = None
     counterexample: tuple[str, ...] | None = None
@@ -99,22 +101,24 @@ def _steps_needed(
         layers.append(frozenset(target for _, _, target in edges[-1]))
         seen |= layers[-1]
     layers[-1] &= goal
-    return _names(_live(layers, edges)[1]) if layers[-1] else None
+    return _names(live(layers, edges)[1]) if layers[-1] else None
 
 
-def _rejection(
-    result, rows, keys, index, fields, required, previous, candidates, matching, selected, allowed, reason
-):
-    graph = result.graph
-    # These are legal next projections before imposing the attempted label.
-    # Multiple hidden assignments can admit exactly the same suggestion.
-    alternatives = {}
-    for _, action, target in candidates:
-        node = graph.nodes[target]
+def _alternatives(graph: Graph, candidates: list[Edge], required: frozenset[str]) -> list[list[Edge]]:
+    """
+    Groups the legal edges that look the same to a test, whatever label it gave the step.
+    They can differ in hidden values.
+    """
+    groups = defaultdict(list)
+    for edge in candidates:
+        node = graph.nodes[edge[2]]
         if not node.failed & required:
-            key = action, json.dumps(node.row, sort_keys=True)
-            alternatives[key] = dict(action=action, row=node.row)
+            groups[edge[1], json.dumps(node.row, sort_keys=True)].append(edge)
+    return [groups[key] for key in sorted(groups)]
 
+
+def _rejection(result, rows, keys, index, fields, required, previous, matching, selected, allowed, reason):
+    graph = result.graph
     failures = []
     universal = required if selected else frozenset()
     for _, action, target in selected:
@@ -126,11 +130,11 @@ def _rejection(
     details = dict(
         observation=index + 1, reason=reason, rejected=dict(rows[index]), label=None, call=None, lines=[],
         predecessor_count=len(previous), candidate_count=len(selected),
-        alternatives=[alternatives[key] for key in sorted(alternatives)],
+        alternatives=[dict(action=group[0][1], row=graph.nodes[group[0][2]].row) for group in result.alternatives],
         rule_failures=sorted(failures, key=lambda f: (f["action"], f["failed"])),
         universal_rules=sorted(universal), changed=[],
         # The actions into each observation before this one.
-        possible_actions=_names(_live(result.layers, result.edges)[1]),
+        possible_actions=_names(live(result.layers, result.edges)[1]),
     )
     if not matching:
         legal = {state for state, node in graph.nodes.items() if not node.failed & required}
@@ -158,9 +162,7 @@ def violation_text(module: str, config: str, required: frozenset[str], steps: St
     width = max(map(len, names))
     lines = [f"{module}: the model can reach a state that breaks {rules}, which {config} requires"]
     for name, (_, node) in zip(names, steps):
-        # TLC wraps long values.
-        values = (re.sub(r"\n\s*", " ", text) for text in node.texts)
-        state = ", ".join(f"{variable} = {value}" for variable, value in zip(node.names, values))
+        state = ", ".join(f"{variable} = {unwrap(value)}" for variable, value in zip(node.names, node.texts))
         lines.append(f"  {name:<{width}}  {state}")
     lines.append("  Correct the model or the invariant. Until then no trace check of this model can pass")
     return "\n".join(lines)
@@ -210,8 +212,10 @@ def match(
                 reason = "transition" if index else "initial"
             else:
                 reason = "invariant" if selected else "action"
+            result.alternatives = _alternatives(graph, candidates, required)
+            result.refused = selected or matching
             result.rejection = _rejection(
-                result, rows, keys, index, fields, required, previous, candidates, matching, selected, actions, reason
+                result, rows, keys, index, fields, required, previous, matching, selected, actions, reason
             )
             return result
 
@@ -223,7 +227,7 @@ def match(
     return result
 
 
-def _live(
+def live(
     layers: list[frozenset[str]], edges: list[list[Edge]]
 ) -> tuple[list[frozenset[str]], list[list[Edge]]]:
     """Drops the edges that cannot lead to the last row."""
@@ -239,7 +243,7 @@ def _complete(graph: Graph, layers: list[frozenset[str]], edges: list[list[Edge]
     Counts the complete paths and picks a witness. The order follows state contents,
     because fingerprints differ between runs.
     """
-    layers, edges = _live(layers, edges)
+    layers, edges = live(layers, edges)
     order = {
         state: json.dumps(graph.nodes[state].values, sort_keys=True)
         for state in set().union(*layers)
