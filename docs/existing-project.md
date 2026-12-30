@@ -51,7 +51,8 @@ takes priority. With no config entry the module must have a matching sibling
 
 The read-only doctor checks the plugin entry point, Java, the TLC banner,
 module parsing and local imports. Once a trace is configured, it checks
-compatibility and parses the generated wrapper too. Readiness is a setup
+compatibility and parses the generated wrapper too. It also helps to
+[choose the fields](#choose-the-fields) of a trace. Readiness is a setup
 check. TLC must still evaluate the configuration, constants and properties.
 For a syntax failure, follow the reported module, line and column, including
 when an imported sibling is at fault. A generated wrapper location calls for
@@ -108,13 +109,25 @@ fairness assumption and the property to `--tla-model-check`.
 ## Observe the existing order fixture
 
 Map `Pay` to `order.pay()` and `Ship` to `order.ship()`. Each method commits
-before returning. Append this table to `pytest-tlaplus.toml`.
+before returning. The trace table names the fields that a test observes. Without one,
+`pytest-tlaplus doctor` prints a table that you can paste.
+
+```text
+order standalone ready
+order trace disabled. Add [models.order.trace] with fields that a test can observe
+  [models.order.trace]
+  fields = ["status", "paid", "shipped"]
+```
+
+Append it to `pytest-tlaplus.toml` with the invariant.
 
 ```toml
 [models.order.trace]
 fields = ["status", "paid", "shipped"]
 invariants = ["PaymentBeforeShipping"]
 ```
+
+[Choose the fields](#choose-the-fields) says which ones to keep for your own model.
 
 Save this regression in `tests/test_trace.py`. The existing test and fixture
 stay in place. The application stores exactly one row in this example.
@@ -168,6 +181,25 @@ observer yields the same mismatch. A separate read distinguishes the faults.
 A tool error earns no detection credit. A separate pay-after-shipping
 case exposes a gap in this example service at observation 4. The service
 accepts a second payment that the model disallows.
+
+### Choose the fields
+
+Doctor suggests every variable that holds a single value in the first initial state that TLC
+finds. Remove the ones that a test cannot read from the application, such as the state of a
+remote service. A field that copies its value from the test instead of the application
+proves nothing.
+
+Each variable that you leave out makes the check weaker. If the order model had only the
+fields `status` and `shipped`, the trace check would pass for an order whose payment was
+never saved. So doctor names the variables that no field reads.
+
+```text
+order trace ready. No field reads paid
+```
+
+An operator counts as reading the variables in its definition. A function, a sequence, a
+set or a record cannot be a field itself. Doctor lists such variables separately, and
+[an operator](#observe-a-model-value) can show one value of them.
 
 ## Trace bounds and model settings
 

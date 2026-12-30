@@ -134,7 +134,8 @@ config = "specs/Order.cfg"
 fields = ["status", "paid", "shipped"]
 ```
 
-A test marked `@pytest.mark.tla("order")` then checks its observations against that
+`pytest-tlaplus doctor` suggests the `fields` line and names the variables that no field
+reads. A test marked `@pytest.mark.tla("order")` then checks its observations against that
 model. If the model itself can break an invariant that its `.cfg` names, those tests fail
 and the run shows the shortest path to the bad state. Otherwise a passing test would
 vouch for behavior that the model is supposed to rule out.

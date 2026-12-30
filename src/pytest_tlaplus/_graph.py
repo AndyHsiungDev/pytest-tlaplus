@@ -98,10 +98,20 @@ class Graph:
         return Graph, (dict(self.nodes), self.initial, dict(self.edges), dict(self.dependencies), self.violation)
 
 
-def _declarations(xml: str, name: str) -> tuple[str, ...]:
+class Symbols(NamedTuple):
     """
-    Reads the state variables from SANY's symbol table. The root module also lists the
-    declarations it inherits.
+    What SANY knows about a module, by SANY's own identifiers. The variables are in the
+    order of their declaration, with inherited ones last.
+    """
+
+    entries: dict[str, ElementTree.Element]
+    module: ElementTree.Element
+    variables: dict[str, str]
+
+
+def _declarations(xml: str, name: str) -> Symbols:
+    """
+    Reads SANY's symbol table. The root module also lists the declarations it inherits.
 
     Raises
         ValueError: the table is incomplete or contradicts itself.
@@ -146,10 +156,35 @@ def _declarations(xml: str, name: str) -> tuple[str, ...]:
     substituted = {uid.text for uid in context.findall(".//Subst/OpDeclNodeRef/UID")}
     if variables.keys() - seen - substituted:
         raise ValueError("incomplete state variable declarations")
-    names = [variables[uid] for uid in seen if uid in variables]
-    if not names or len(names) != len(set(names)):
+    declared = {uid: variables[uid] for uid in seen if uid in variables}
+    if len(declared) != len(set(declared.values())):
         raise ValueError("expected distinct state variables")
-    return tuple(sorted(names))
+
+    def position(uid):
+        file = entries[uid].findtext("location/filename", "")
+        line, column = (int(entries[uid].findtext(f"location/{axis}/begin", "0")) for axis in ("line", "column"))
+        return file != name, file, line, column
+
+    return Symbols(entries, module, {uid: declared[uid] for uid in sorted(declared, key=position)})
+
+
+def symbols(module: Path, *, timeout: float) -> Symbols:
+    """
+    Reads the declarations and definitions of the module, including inherited ones.
+
+    Raises
+        MissingTool: the jar or Java is absent.
+        ToolError: the module does not parse or has no variables, or SANY's metadata is
+            incomplete.
+    """
+    xml = _tools.export_declarations(module, timeout=timeout)
+    try:
+        found = _declarations(xml, module.stem)
+    except (ValueError, ElementTree.ParseError) as exc:
+        raise ToolError(f"Invalid SANY variable metadata: {exc}", transcript=xml) from exc
+    if not found.variables:
+        raise ToolError(f"{module.name} declares no variables")
+    return found
 
 
 def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
@@ -158,13 +193,10 @@ def variables(module: Path, *, timeout: float = 30) -> tuple[str, ...]:
 
     Raises
         MissingTool: the jar or Java is absent.
-        ToolError: the module does not parse, or SANY's metadata is incomplete.
+        ToolError: the module does not parse or has no variables, or SANY's metadata is
+            incomplete.
     """
-    xml = _tools.export_declarations(module, timeout=timeout)
-    try:
-        return _declarations(xml, module.stem)
-    except (ValueError, ElementTree.ParseError) as exc:
-        raise ToolError(f"Invalid SANY variable metadata: {exc}", transcript=xml) from exc
+    return tuple(sorted(symbols(module, timeout=timeout).variables.values()))
 
 
 def view_source(
@@ -223,6 +255,24 @@ def _simple(piece: str) -> str:
     return piece.replace('\\"', '"')
 
 
+def observed(field: str, text: str) -> str:
+    """
+    Returns the literal with which an observation holds a value of the model.
+
+    Raises
+        ValueError: an observation cannot hold the value.
+    """
+    value = _value(text)
+    if not isinstance(value, dict):
+        try:
+            return literal(value)
+        except ValueError as exc:
+            raise ValueError(f"field {field}: {exc}") from None
+    if _MODEL_VALUE.fullmatch(text):
+        return ModelValue(literal(text))
+    raise ValueError(f"expected a scalar projection for {field}")
+
+
 def _node_reader(
     names: tuple[str, ...], projection: Projection, rules: tuple[str, ...],
 ) -> Callable[[str], Node]:
@@ -246,16 +296,7 @@ def _node_reader(
 
     @cache
     def projected(field: str, text: str) -> str:
-        value = _value(text)
-        if not isinstance(value, dict):
-            try:
-                result = literal(value)
-            except ValueError as exc:
-                raise ValueError(f"field {field}: {exc}") from None
-        elif _MODEL_VALUE.fullmatch(text):
-            result = ModelValue(literal(text))
-        else:
-            raise ValueError(f"expected a scalar projection for {field}")
+        result = observed(field, text)
         if origins.setdefault((field, result), text) != text:
             raise ValueError(f'{field} holds both {result} and {result[1:-1]}, which an observation cannot tell apart')
         return result

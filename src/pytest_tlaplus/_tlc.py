@@ -175,6 +175,17 @@ def standalone(module: Path, config: Path, *, timeout: float = 30, workers: int 
 _REFUSAL = re.compile(r"^(?:Error)?: ((?:[^\n]*configuration file|Assumption line).*?)\s*^Finished in ", re.M | re.S)
 
 
+def check_accepted(result: subprocess.CompletedProcess, module: Path) -> None:
+    """
+    Reads whether TLC accepted the configuration of the module and began the search.
+
+    Raises
+        ToolError: TLC refused it. The message holds the reason.
+    """
+    if result.returncode and (refusal := _REFUSAL.search(result.stdout)):
+        raise ToolError(f"TLC cannot check {module.stem}. {refusal[1]}", transcript=result.stdout)
+
+
 def _run(
     module: Path, work: Path, name: str, invariant: str | None, *options: str,
     standalone: bool = False, checked: bool = False, timeout: float = 30, workers: int = 1,
@@ -194,8 +205,7 @@ def _run(
         name, *([] if standalone else ["-deadlock"]), *options,
         library=module.absolute().parent, work=work, timeout=timeout, workers=workers, jvm=jvm,
     )
-    if result.returncode and (refusal := _REFUSAL.search(result.stdout)):
-        raise ToolError(f"TLC cannot check {module.stem}. {refusal[1]}", transcript=result.stdout)
+    check_accepted(result, module)
     dependencies, standard = _dependencies(result.stdout, module, work, name, revisions)
     config = (work / f"{name}.cfg").read_text("utf-8", errors="replace")
     if result.returncode and (standalone or checked):

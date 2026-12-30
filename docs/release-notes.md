@@ -33,6 +33,9 @@ On `main`, not on PyPI yet · [all changes](https://github.com/AndyHsiungDev/pyt
   not observe: before the rejected step, and what each allowed step needs and changes.
 - Trace checks read the `.cfg` that you run in TLC, with `SPECIFICATION`, sets, overrides and
   constraints. The guide lists [how they treat each section](existing-project.md#configuration-compatibility).
+- `pytest-tlaplus doctor` [suggests the `fields`](existing-project.md#choose-the-fields) of a
+  model that has none, ready to paste. For a model that has some, it names the variables that
+  no field reads, because a trace check can miss a wrong value there.
 - An observation can hold a [model value](existing-project.md#observe-a-model-value) as the
   string of its name.
 - If a trace may have left a `CONSTRAINT`, the failure [names it](runtime.md#choosing-bounds).
